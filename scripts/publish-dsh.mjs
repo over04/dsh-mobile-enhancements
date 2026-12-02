@@ -6,7 +6,11 @@ import { pathToFileURL } from 'node:url'
 
 const START_DEV = '06286063517f3c2364f93d9a69a09734b9b08c39'
 const BASELINE = [0, 1, 0]
-const PREFIX = 'refs/tags/dsh-dist/v'
+const LEGACY_PREFIX = 'refs/tags/dsh-dist/v'
+const DIST = 'refs/heads/dist'
+const TRACKING_DIST = 'refs/remotes/origin/dist'
+const CATALOG = 'dsh-distributions.json'
+const OID = /^[a-f0-9]{40}$/
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-dev\.([1-9]\d*))?$/
 const MANIFEST = 'package.json'
 const LOCK = 'package-lock.json'
@@ -49,7 +53,16 @@ export function publish({ cwd = process.cwd(), devBase = START_DEV, log = consol
   }
 
   git(['fetch', '--no-tags', 'origin', 'refs/heads/dev:refs/remotes/origin/dev', 'refs/heads/main:refs/remotes/origin/main'])
-  git(['fetch', '--no-tags', 'origin', 'refs/tags/dsh-dist/*:refs/tags/dsh-dist/*'])
+  const remoteTip = git(['ls-remote', '--heads', 'origin', DIST]).split(/\s+/)[0]
+  if (remoteTip) git(['fetch', '--no-tags', 'origin', DIST + ':' + TRACKING_DIST])
+  let dist = remoteTip ? git(['rev-parse', TRACKING_DIST]) : ''
+  const oldReleases = dist ? read(dist, CATALOG) : null
+  if (oldReleases !== null && (oldReleases.format !== 1 || !Array.isArray(oldReleases.releases))) {
+    throw Error('Invalid DSH distribution catalog')
+  }
+  // One-time import; the existing package objects (not just their code) are
+  // kept reachable through the permanent dist branch before removing tags.
+  if (!dist) git(['fetch','--no-tags','origin',LEGACY_PREFIX + '*:' + LEGACY_PREFIX + '*'])
   const main = chain('refs/remotes/origin/main')
   const dev = chain('refs/remotes/origin/dev')
   const firstDevIndex = findStart(dev, devBase)
@@ -58,25 +71,45 @@ export function publish({ cwd = process.cwd(), devBase = START_DEV, log = consol
   const records = []
   const publishedByChannel = { main: new Set(), dev: new Set() }
 
-  for (const line of lines(git(['for-each-ref', '--format=%(refname) %(objecttype) %(objectname)', 'refs/tags/dsh-dist/']))) {
-    const [ref, type, artifact] = line.split(' ')
-    if (!ref.startsWith(PREFIX) || type !== 'commit') throw Error('Not a lightweight distribution tag: ' + ref)
-    const version = ref.slice(PREFIX.length)
+  const existing = oldReleases?.releases ?? lines(git(['for-each-ref',
+    '--format=%(refname) %(objecttype) %(objectname)', LEGACY_PREFIX.slice(0, -1)])).map(line => {
+    const [ref, type, commit] = line.split(' ')
+    if (!ref.startsWith(LEGACY_PREFIX) || type !== 'commit') throw Error('Invalid legacy release: ' + ref)
+    return { version: ref.slice(LEGACY_PREFIX.length), commit }
+  })
+  const seenVersions = new Set()
+  for (const { version, commit: releaseCommit, source: recordedSource } of existing) {
     const parsed = readVersion(version)
+    if (seenVersions.has(version) || !OID.test(releaseCommit)) throw Error('Invalid catalog entry: ' + version)
+    seenVersions.add(version)
+    if (dist) git(['merge-base', '--is-ancestor', releaseCommit, dist])
     const channel = parsed.preview === undefined ? 'main' : 'dev'
-    const parents = git(['show', '-s', '--format=%P', artifact]).split(' ')
-    if (parents.length !== 1 || !(channel === 'main' ? mainSources : devSources).has(parents[0])) {
-      throw Error('Invalid or orphaned distribution lineage: ' + ref)
-    }
+    const parents = git(['show', '-s', '--format=%P', releaseCommit]).split(' ')
     const source = parents[0]
-    const lock = read(artifact, LOCK)
-    if (read(artifact, MANIFEST).version !== version || lock.version !== version || lock.packages?.['']?.version !== version) {
-      throw Error('Tag/package version mismatch: ' + ref)
+    if (parents.length !== 1 || (dist && recordedSource !== source) ||
+      !(channel === 'main' ? mainSources : devSources).has(source)) {
+      throw Error('Invalid or orphaned distribution lineage: ' + version)
+    }
+    const lock = read(releaseCommit, LOCK)
+    if (read(releaseCommit, MANIFEST).version !== version || lock.version !== version || lock.packages?.['']?.version !== version) {
+      throw Error('Distribution package version mismatch: ' + version)
     }
     if (publishedByChannel[channel].has(source)) throw Error('Duplicated distribution source: ' + source)
     publishedByChannel[channel].add(source)
-    records.push({ ...parsed, source, version, channel })
+    records.push({ ...parsed, source, version, channel, releaseCommit })
   }
+
+  function saveCatalog(keepReachable) {
+    const releases = records.map(({version, source, releaseCommit}) => ({version, source, commit:releaseCommit}))
+    const env = IDENTITY
+    const blob = git(['hash-object', '-w', '--stdin'], {input:JSON.stringify({format:1,releases}, null, 2) + '\n', env})
+    const tree = git(['mktree'], {input:'100644 blob ' + blob + '\t' + CATALOG + '\n', env})
+    const parents = [...new Set([dist, ...keepReachable].filter(Boolean))].flatMap(parent => ['-p', parent])
+    const next = git(['commit-tree', tree, ...parents], {env, input:'Update DSH distribution catalog\n'})
+    git(['push', 'origin', next + ':' + DIST])
+    dist = next
+  }
+  if (!dist) saveCatalog(records.map(row => row.releaseCommit))
 
   const hasRuntime = source => {
     const paths = new Set(lines(git(['ls-tree', '-r', '--name-only', source, '--', ...RUNTIME])))
@@ -109,14 +142,12 @@ export function publish({ cwd = process.cwd(), devBase = START_DEV, log = consol
       const releaseCommit = git(['commit-tree', tree, '-p', source], {
         env, input: 'Publish DSH ' + version + '\n\nSource: ' + source + '\nChannel: ' + channel + '\n',
       })
-      const ref = PREFIX + version
-      // Never move or replace an existing ref.
-      git(['push', 'origin', releaseCommit + ':' + ref])
       const row = { ...readVersion(version), source, version, channel, releaseCommit }
       records.push(row)
+      saveCatalog([releaseCommit])
       publishedByChannel[channel].add(source)
       published.push(row)
-      log(ref + ' <- ' + source)
+      log(version + ': ' + releaseCommit + ' <- ' + source)
     } finally {
       rmSync(temporary, { recursive: true, force: true })
     }

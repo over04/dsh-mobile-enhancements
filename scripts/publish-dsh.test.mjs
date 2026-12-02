@@ -22,7 +22,10 @@ test('only publishes runtime changes, catches up pending snapshots, advances sta
     return git(source, 'rev-parse', 'HEAD')
   }
   function check(row, version, parent) {
-    const tag = 'refs/tags/dsh-dist/v' + version
+    const catalog = JSON.parse(git(remote, 'show', 'refs/heads/dist:dsh-distributions.json'))
+    const tag = catalog.releases.find(row => row.version === version).commit
+    assert.equal(tag, row.releaseCommit)
+    git(remote, 'merge-base', '--is-ancestor', tag, 'refs/heads/dist')
     assert.equal(git(remote, 'cat-file', '-t', tag), 'commit')
     assert.equal(git(remote, 'rev-parse', tag + '^'), parent)
     assert.equal(JSON.parse(git(remote, 'show', tag + ':package.json')).version, version)
@@ -107,6 +110,20 @@ test('only publishes runtime changes, catches up pending snapshots, advances sta
     for (const ref of ['refs/heads/main', 'refs/heads/dev']) {
       assert.equal(JSON.parse(git(remote, 'show', ref + ':package.json')).version, '0.1.0')
     }
+    assert.equal(git(remote, 'tag', '--list'), '', 'no tags required for new distributions')
+    const migrated = JSON.parse(git(remote, 'show', 'refs/heads/dist:dsh-distributions.json'))
+    git(remote, 'update-ref', '-d', 'refs/heads/dist')
+    git(source, 'update-ref', '-d', 'refs/remotes/origin/dist')
+    for (const row of migrated.releases) git(remote, 'tag', 'dsh-dist/v' + row.version, row.commit)
+    assert.deepEqual(run(), [], 'import retains existing versions without publishing twice')
+    const imported = JSON.parse(git(remote, 'show', 'refs/heads/dist:dsh-distributions.json'))
+    assert.deepEqual(Object.fromEntries(imported.releases.map(v => [v.version,v.commit])),
+      Object.fromEntries(migrated.releases.map(v => [v.version,v.commit])))
+    for (const row of migrated.releases) {
+      git(remote, 'update-ref', '-d', 'refs/tags/dsh-dist/v' + row.version)
+      git(remote, 'merge-base', '--is-ancestor', row.commit, 'refs/heads/dist')
+    }
+    assert.deepEqual(run(), [], 'everything still reconciles when the old tags are gone')
     assert.equal(git(source, 'status', '--short'), '')
   } finally {
     rmSync(root, { recursive: true, force: true })
