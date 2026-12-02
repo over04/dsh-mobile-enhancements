@@ -74,26 +74,53 @@ try {
   if (await continueButton.isVisible()) await continueButton.tap()
   await expand.tap()
   await page.locator('[data-sidebar-right-guide-entry="files"]').tap()
-  const menuButton = 'button[data-dsh-mobile-enhancements="menu"]'
   const row = page.locator('[data-files-entry="file"]:visible').filter({ hasText: 'example.txt' })
-  await row.locator(menuButton).tap()
+  const folder = page.locator('[data-files-entry="directory"]:visible').filter({ hasText: 'folder' })
   const menu = page.getByRole('menu')
-  await menu.getByRole('menuitem', { name: 'Copy file path', exact: true }).waitFor()
-  await menu.getByRole('menuitem', { name: 'Download', exact: true }).waitFor()
+  const menuLabels = () => menu.getByRole('menuitem').allTextContents()
+  const dismiss = async () => { await page.keyboard.press('Escape'); await menu.waitFor({ state: 'hidden' }) }
+  const toolbar = page.locator('[data-dockkit-strip]:visible')
+  assert.equal(await toolbar.locator('[data-dsh-mobile-enhancements]').count(), 0, 'Keep the original toolbar')
+  const sendTouch = (target, type, dy = 0) => target.evaluate((node, { type, dy }) => {
+    const bounds = node.getBoundingClientRect()
+    const props = { identifier: 1, clientX: bounds.left + 8, clientY: bounds.top + 8 + dy, target: node }
+    let event
+    try {
+      const finger = new Touch(props)
+      event = new TouchEvent(type, { bubbles: true, cancelable: true,
+        touches: type === 'touchend' ? [] : [finger], changedTouches: [finger] })
+    } catch {
+      event = new Event(type, { bubbles: true, cancelable: true })
+      Object.defineProperties(event, { touches: { value: type === 'touchend' ? [] : [props] }, changedTouches: { value: [props] } })
+    }
+    node.dispatchEvent(event)
+    return event.defaultPrevented
+  }, { type, dy })
+  const matchDesktopMenu = async (entry, expected) => {
+    const primary = entry.getByRole('button').first()
+    assert.equal(await entry.evaluate(node => getComputedStyle(node).userSelect), 'none')
+    await primary.click({ button: 'right' })
+    await menu.getByRole('menuitem', { name: expected, exact: true }).waitFor()
+    const desktop = await menuLabels()
+    await dismiss()
+    await sendTouch(primary, 'touchstart')
+    await menu.getByRole('menuitem', { name: expected, exact: true }).waitFor()
+    assert.deepEqual(await menuLabels(), desktop, 'Long press opens the same menu as right click')
+    assert.equal(await sendTouch(primary, 'touchend'), true, 'Release does not activate the row')
+  }
+  await matchDesktopMenu(row, 'Copy file path')
   if (process.env.DSH_SCREENSHOTS) {
     await mkdir(process.env.DSH_SCREENSHOTS, { recursive: true })
     await page.screenshot({ path: join(process.env.DSH_SCREENSHOTS, 'files.png') })
   }
-  await page.keyboard.press('Escape')
-  await menu.waitFor({ state: 'hidden' })
-  await page.locator('[data-files-entry="directory"]:visible').filter({ hasText: 'folder' }).locator(menuButton).tap()
-  await menu.getByRole('menuitem', { name: 'Copy folder path', exact: true }).waitFor()
-  await page.keyboard.press('Escape')
-  await menu.waitFor({ state: 'hidden' })
-  await page.locator('[data-dockkit-strip]:visible').locator(menuButton).tap()
-  await menu.getByRole('menuitem', { name: /^Close(?: tab)?$/i }).waitFor()
-  await page.keyboard.press('Escape')
-  await menu.waitFor({ state: 'hidden' })
+  await dismiss()
+  await matchDesktopMenu(folder, 'Copy folder path')
+  await dismiss()
+  const foldButton = folder.getByRole('button').first()
+  const wasExpanded = await foldButton.getAttribute('aria-expanded')
+  await foldButton.tap()
+  assert.notEqual(await foldButton.getAttribute('aria-expanded'), wasExpanded, 'A normal tap still expands the folder')
+  assert.equal(await toolbar.locator('[data-dsh-mobile-enhancements]').count(), 0, 'Do not add a toolbar button')
   await page.getByRole('button', { name: 'New tab', exact: true }).tap()
   await page.locator('[data-sidebar-right-guide-entry="terminal"]').getByRole('button', { name: /^New terminal/ }).tap()
   const input = page.getByRole('textbox', { name: 'Terminal input', exact: true })
@@ -102,7 +129,7 @@ try {
   await page.locator('.xterm-rows').getByText('DSH_MOBILE_OK_已收到', { exact: false }).waitFor({ state: 'attached' })
   if (process.env.DSH_SCREENSHOTS) await page.screenshot({ path: join(process.env.DSH_SCREENSHOTS, 'terminal.png') })
   assert.deepEqual(renderErrors, [], 'Side panel should not enter a render loop')
-  console.log('PASS: mobile WebKit file, folder, tab menus and shell command round trip')
+  console.log('PASS: mobile WebKit file and folder long-press menus match right-click; original toolbar and shell input')
 } finally {
   await browser?.close()
   if (server?.exitCode === null) {
