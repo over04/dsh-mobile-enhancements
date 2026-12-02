@@ -1,6 +1,6 @@
 {
   "name": "dsh-mobile-enhancements",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "移动端侧栏、文件菜单和终端输入增强",
   "type": "module",
   "license": "MIT",
@@ -19,7 +19,8 @@
     "test": "node --test"
   },
   "devDependencies": {
-    "jsdom": "^26.1.0"
+    "jsdom": "^26.1.0",
+    "playwright-core": "1.65.2"
   },
   "dsh": {
     "client": {

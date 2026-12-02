@@ -46,3 +46,13 @@ npm ci
 DSH_UPSTREAM=/path/to/deepseek-harness npm test
 DSH_MATRIX_WEB=1 node scripts/cli-matrix.mjs
 ```
+
+## 0.2.2-rc.5 移动 WebKit
+
+插件 0.1.1 保留 DSH 原生分栏控件的布局占位，让侧栏的宽度测量稳定。回归测试在 iPhone 13 触屏配置的 WebKit 中启动真实 DSH Web，验证侧栏打开、文件和目录菜单、标签页菜单，以及通过输入框执行命令并收到终端输出。
+
+```sh
+npm ci
+npx playwright-core install webkit
+DSH_BIN=/path/to/dsh node scripts/webkit-mobile.mjs
+```
