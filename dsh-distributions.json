@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "releases": [
+    {
+      "version": "0.1.1-dev.1",
+      "source": "0c85882a4ef42401cae1b82f8bbe325c3a65dcd6",
+      "commit": "10ec31aaf196001bdb9b1e66cb429af52d357532"
+    },
+    {
+      "version": "0.1.1-dev.2",
+      "source": "f994e6919f5c7cc39334e4c4beadb689b193025c",
+      "commit": "84d0a4361966ab716d7c1e5b214cd8df453a0ac8"
+    },
+    {
+      "version": "0.1.1-dev.3",
+      "source": "9a7424ca044737eac927b68501e7eec41da68fe9",
+      "commit": "8329b329e0f8117bb5270d57b1257d0fa1d006cf"
+    },
+    {
+      "version": "0.1.1-dev.4",
+      "source": "21ee141360131e52beb96bfd1f31bd08fa4bf44a",
+      "commit": "2ac0dc227b7fc6f94f383e3cbf7e8a99a5aa7062"
+    }
+  ]
+}
