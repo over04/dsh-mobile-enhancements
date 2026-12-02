@@ -311,7 +311,7 @@ test('early 0.2 opens its file-action fallback and uses a keyed terminal view', 
   fallback.querySelector('button').click()
   assert.equal(opened, 1)
   assert.deepEqual(h.calls[0], ['view', 's', 'term', 'address', undefined, undefined])
-  h.form().querySelector('button').click()
+  h.form().querySelector('button[type=submit]').click()
   assert.deepEqual(h.writes, [['\r', true]])
 })
 
@@ -337,7 +337,7 @@ if (upstream) for (const version of names) {
     else assert.equal(h.history.at(-1)?.target?.value?.path, '/repo/example.txt')
     assert.equal(h.surface('[data-dockkit-strip] ' + marker), null)
     h.form().querySelector('textarea').value = 'echo 你好'
-    h.form().querySelector('button').click()
+    h.form().querySelector('button[type=submit]').click()
     assert.deepEqual(h.writes.at(-1), ['echo 你好\r', true])
   })
 }
