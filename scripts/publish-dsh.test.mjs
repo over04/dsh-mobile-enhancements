@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { publish } from './publish-dsh.mjs'
 
-test('publishes missing first-parent snapshots, advances stable and resets preview, and leaves source alone', () => {
+test('only publishes runtime changes, catches up pending snapshots, advances stable and resets preview, and leaves source alone', () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-dist-test-'))
   const source = join(root, 'source')
   const remote = join(root, 'remote')
@@ -51,8 +51,20 @@ test('publishes missing first-parent snapshots, advances stable and resets previ
     git(source, 'push', 'origin', 'dev')
     const run = () => publish({ cwd: source, devBase, log() {} })
     assert.deepEqual(run(), [], 'setup alone must not publish')
+    write('README.md', '# DSH docs only\n')
+    commit('only update README on dev')
+    mkdirSync(join(source, 'tests'))
+    write('tests/example.test.js', '// tests only\n')
+    commit('only update tests on dev')
+    write('WORKFLOW-NOTES.md', 'automation maintenance\n')
+    commit('only update automation notes on dev')
+    git(source, 'push', 'origin', 'dev')
+    assert.deepEqual(run(), [], 'docs, tests and automation notes do not emit a preview')
     write('lib/client.js', '// preview first\n')
-    const first = commit('first preview')
+    write('README.md', '# DSH feature\n')
+    const first = commit('first preview includes docs')
+    write('tests/example.test.js', '// regressions only\n')
+    commit('tests between two runtime changes')
     write('lib/client.js', '// preview second\n')
     const second = commit('second preview')
     git(source, 'push', 'origin', 'dev')
@@ -76,6 +88,10 @@ test('publishes missing first-parent snapshots, advances stable and resets previ
     assert.deepEqual(run(), [], 'README only does not consume the next stable version')
 
     git(source, 'checkout', 'dev')
+    write('tests/example.test.js', '// still only tests\n')
+    commit('test after a stable release')
+    git(source, 'push', 'origin', 'dev')
+    assert.deepEqual(run(), [], 'docs/tests after stable must not consume dev.1 of the next cycle')
     write('lib/client.js', '// next feature\n')
     const next = commit('preview after stable')
     git(source, 'push', 'origin', 'dev')
