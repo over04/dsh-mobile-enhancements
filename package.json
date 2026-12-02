@@ -1,16 +1,20 @@
 {
   "name": "dsh-mobile-enhancements",
   "version": "0.1.0",
-  "description": "移动端侧栏、文件菜单和终端输入增强",
+  "description": "手机文件菜单、终端输入和思考翻译滚动优化",
   "type": "module",
   "license": "MIT",
   "main": "./lib/index.js",
   "exports": {
     ".": "./lib/index.js",
-    "./client": "./lib/client.js"
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
   },
   "files": [
     "lib",
+    "locale/*.json",
+    "icon.svg",
     "README.md",
     "LICENSE",
     "cordis.patch.yml"
@@ -36,5 +40,6 @@
   },
   "engines": {
     "dsh": ">=0.2.0-0 <0.3.0-0"
-  }
+  },
+  "icon": "./icon.svg"
 }

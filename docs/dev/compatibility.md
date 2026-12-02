@@ -78,3 +78,21 @@ DSH_BIN=/path/to/dsh BETTER_SIDEBAR=dsh-better-sidebar@0.33.0 node scripts/webki
 ```sh
 DSH_WEB_LOCALE=zh-CN BETTER_SIDEBAR=dsh-better-sidebar@0.33.0 DSH_BIN=/path/to/dsh node scripts/webkit-mobile.mjs file:"$PWD"
 ```
+
+### 思考过程机器翻译
+
+移动 WebKit 几何回归覆盖逐段替换、长短译文交替、Markdown 节点重建，以及外层会话和内层思考正文两个滚动区。旧版在连续译文替换时出现阅读位置偏移；增强后旧消息位置保持，触摸滚动、原生底部跟随及窄窗桌面行为不变。另用 DSH `0.2.2-rc.5` 的原生翻译插件和本地模拟翻译服务测试：前三段译文增高时，内层正在读的段落在视口中的坐标保持不变。
+
+```sh
+node scripts/webkit-translation.mjs
+DSH_PREFIX=/path/to/dsh/npm-prefix DSH_BIN=/path/to/dsh node scripts/webkit-dsh-translation.mjs
+```
+
+
+### 多行终端和组合键
+
+DSH `0.2.2-rc.5` 移动 WebKit 中验证：原生回车换行、发送多行、Ctrl + 原生字母、Ctrl + Alt + Shift + 方向键及 F2。用真实 PTY 验证 bracketed paste 模式下多行内容只送一次。
+
+```sh
+DSH_BIN=/path/to/dsh DSH_TERMINAL_KEYS=1 node scripts/webkit-mobile.mjs
+```

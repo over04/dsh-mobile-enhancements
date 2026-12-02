@@ -234,12 +234,12 @@ test('a single press on each row menu opens the correct native target without op
 test('terminal uses the native model, preserves IME and locks input when read-only or hidden', (t) => {
   const h = mount(t)
   const f = h.form()
-  const input = f.querySelector('input')
+  const input = f.querySelector('textarea')
   const submit = () => f.dispatchEvent(new h.win.Event('submit', { cancelable: true }))
   assert.deepEqual(h.calls[1], ['view', 's', 'term', 'address', 'pty', undefined])
   input.dispatchEvent(new h.win.CompositionEvent('compositionstart'))
   input.value = 'echo 你好'
-  assert.equal(input.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'Enter', isComposing: true, cancelable: true })), false)
+  assert.equal(input.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'Enter', isComposing: true, cancelable: true })), true)
   submit()
   assert.equal(h.writes.length, 0)
   input.dispatchEvent(new h.win.CompositionEvent('compositionend'))
@@ -249,7 +249,7 @@ test('terminal uses the native model, preserves IME and locks input when read-on
   const paste = new h.win.Event('paste', { cancelable: true })
   Object.defineProperty(paste, 'clipboardData', { value: { getData: () => 'echo one\necho two' } })
   input.dispatchEvent(paste)
-  assert.equal(input.value, 'echo one echo two')
+  assert.equal(input.value, '', 'plugin leaves native multiline paste unmodified')
   assert.equal(h.writes.length, 1)
   const key = [...f.querySelectorAll('button')].find(b => b.textContent === 'Ctrl+C')
   key.click()
@@ -336,7 +336,7 @@ if (upstream) for (const version of names) {
     if (contract.legacy) assert.ok(h.surface('[data-dsh-mobile-enhancements="fallback"]'))
     else assert.equal(h.history.at(-1)?.target?.value?.path, '/repo/example.txt')
     assert.equal(h.surface('[data-dockkit-strip] ' + marker), null)
-    h.form().querySelector('input').value = 'echo 你好'
+    h.form().querySelector('textarea').value = 'echo 你好'
     h.form().querySelector('button').click()
     assert.deepEqual(h.writes.at(-1), ['echo 你好\r', true])
   })

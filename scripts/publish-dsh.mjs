@@ -122,7 +122,7 @@ export function publish({ cwd = process.cwd(), devBase = START_DEV, log = consol
     delete manifest.version
     delete lock.version
     delete lock.packages[''].version
-    return JSON.stringify([manifest, lock, git(['ls-tree', '-r', source, '--', 'lib', 'cordis.patch.yml'])])
+    return JSON.stringify([manifest, lock, git(['ls-tree', '-r', source, '--', 'lib', 'cordis.patch.yml', 'icon.svg', 'locale'])])
   }
   const published = []
   function artifact(source, version, channel) {
