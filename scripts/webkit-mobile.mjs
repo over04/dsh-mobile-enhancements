@@ -206,17 +206,38 @@ try {
     const output = text => page.locator('.xterm-rows').getByText(text, { exact: false })
     assert.equal(await input.evaluate(node => node.tagName), 'TEXTAREA')
     await input.fill("printf '%s\\n' DSH_MOBILE_MULTI_1")
+    const zoom = cap(chinese ? '放大终端输入框' : 'Enlarge terminal input')
+    const close = cap(chinese ? '关闭终端输入框' : 'Close terminal editor')
+    const editor = shell.locator('dialog[data-terminal-input-dialog]')
     const initialHeight = await input.evaluate(el => el.clientHeight)
-    await cap(chinese ? '放大终端输入框' : 'Enlarge terminal input').tap()
+    await zoom.tap()
+    assert.equal(await zoom.getAttribute('aria-expanded'), 'true')
+    assert.equal(await editor.evaluate(el => el.matches(':modal')), true)
     assert.ok(await input.evaluate(el => el.clientHeight) > initialHeight + 20)
     assert.match(await input.inputValue(), /DSH_MOBILE_MULTI_1/)
-    await cap(chinese ? '缩小终端输入框' : 'Shrink terminal input').tap()
+    const initialViewport = page.viewportSize()
+    await page.setViewportSize({ width: initialViewport.width, height: 318 })
+    await expectEditorFits()
+    await close.tap()
+    await page.setViewportSize(initialViewport)
     assert.equal(await input.evaluate(el => el.clientHeight), initialHeight)
+    assert.match(await input.inputValue(), /DSH_MOBILE_MULTI_1/, 'closing dialog does not send or discard the draft')
+    await zoom.tap()
+    async function expectEditorFits() {
+      await page.waitForFunction(() => {
+        const dialog = document.querySelector('dialog[data-terminal-input-dialog]');
+        const b = dialog.getBoundingClientRect();
+        const y = window.visualViewport.offsetTop;
+        const send = dialog.querySelector('button[type=submit]').getBoundingClientRect();
+        return b.top >= y && b.bottom <= y + window.visualViewport.height && send.bottom <= b.bottom;
+      })
+    }
     await input.press('Enter')
     assert.match(await input.inputValue(), /\n$/)
     assert.equal(await output('DSH_MOBILE_MULTI_1').count(), 0, 'native Enter only adds a line')
     await input.fill((await input.inputValue()) + "printf '%s\\n' DSH_MOBILE_MULTI_2")
     await send.tap()
+    await editor.waitFor({ state: 'hidden' })
     await page.locator('.xterm-rows').getByText('DSH_MOBILE_MULTI_2', { exact: true }).waitFor({ state: 'attached' })
     assert.equal(await input.inputValue(), '')
     assert.equal(await shell.locator('[data-terminal-quick]').evaluate(el => el.scrollWidth - el.clientWidth), 0)

@@ -10,6 +10,10 @@ function mount(t, { mobile = true } = {}) {
     <input id="outside">
   </body></html>`, { runScripts: 'outside-only', pretendToBeVisual: true })
   const { document } = window
+  window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  window.HTMLDialogElement.prototype.close = function () { this.open = false }
+  const viewport = Object.assign(new window.EventTarget(), { width: 390, height: 780, offsetLeft: 0, offsetTop: 0, scale: 1 })
+  Object.defineProperty(window, 'visualViewport', { value: viewport })
   const listeners = new Set()
   const writes = []
   let writable = true
@@ -42,7 +46,7 @@ function mount(t, { mobile = true } = {}) {
     data, inputType, bubbles: true, cancelable: true, ...init,
   }))
   const setWritable = next => { writable = next; listeners.forEach(fn => fn()) }
-  return { window, document, form, field, button, press, input, writes, setWritable }
+  return { window, document, form, field, button, press, input, writes, setWritable, viewport }
 }
 
 test('native textarea is multiline; ordinary input, IME, and paste keep native behavior', t => {
@@ -130,27 +134,47 @@ test('virtual English keys handle shortcuts; native input only edits its own dra
   assert.equal(h.button('Ctrl').getAttribute('aria-pressed'), 'true', 'retry without reselecting the modifier')
 })
 
-test('enlarging and shrinking the multiline input preserves value, selection, and shortcuts', t => {
+test('native terminal editor dialog preserves draft and adjusts to usable viewport', t => {
   const h = mount(t)
   h.field.value = 'one\ntwo'
   h.field.setSelectionRange(1, 5)
   const zoom = h.button('Enlarge terminal input')
+  const dialog = h.form.querySelector('dialog')
   assert.equal(zoom.getAttribute('aria-expanded'), 'false')
   zoom.click()
-  assert.equal(h.form.hasAttribute('data-terminal-input-expanded'), true)
-  assert.equal(h.field.rows, 7)
+  assert.equal(dialog.open, true)
   assert.equal(zoom.getAttribute('aria-expanded'), 'true')
-  assert.equal(h.button('Shrink terminal input'), zoom)
-  h.button('More terminal keys').click()
-  h.button('Ctrl').click()
-  h.button('c').click()
-  zoom.click()
+  assert.equal(dialog.querySelector('textarea'), h.field)
+  assert.equal(h.document.activeElement, h.field)
+  assert.equal(h.press('Enter'), true)
+  assert.equal(h.input(null, 'insertLineBreak'), true)
+  h.viewport.height = 318
+  h.viewport.offsetTop = 26
+  h.viewport.dispatchEvent(new h.window.Event('resize'))
+  assert.equal(dialog.style.getPropertyValue('--dsh-editor-height'), '318px')
+  assert.equal(dialog.style.getPropertyValue('--dsh-editor-y'), '185px')
+  h.button('Close terminal editor').click()
   assert.equal(zoom.getAttribute('aria-expanded'), 'false')
-  assert.equal(h.field.rows, 2)
+  assert.equal(dialog.open, false)
   assert.equal(h.field.value, 'one\ntwo')
   assert.equal(h.field.selectionStart, 1)
   assert.equal(h.field.selectionEnd, 5)
-  assert.deepEqual(h.writes, [['\x03', true]])
+  assert.equal(h.document.activeElement, zoom)
+  assert.deepEqual(h.writes, [])
+  zoom.click()
+  h.field.dispatchEvent(new h.window.CompositionEvent('compositionstart'))
+  h.button('Send ↵').click()
+  assert.equal(dialog.open, true)
+  assert.equal(h.field.value, 'one\ntwo')
+  h.field.dispatchEvent(new h.window.CompositionEvent('compositionend'))
+  h.button('Send ↵').click()
+  assert.equal(dialog.open, false)
+  assert.equal(h.field.value, '')
+  assert.deepEqual(h.writes, [['one\rtwo\r', true]])
+  h.button('More terminal keys').click()
+  h.button('Ctrl').click()
+  h.button('c').click()
+  assert.deepEqual(h.writes.at(-1), ['\x03', true])
 })
 
 test('expanded keys use xterm modifiers, optional lock, and remain confined to the active terminal', t => {

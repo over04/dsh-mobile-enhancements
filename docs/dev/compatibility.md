@@ -114,3 +114,7 @@ fixture=$(mktemp -d)
 package=$(npm pack --pack-destination "$fixture" --silent)
 DSH_BIN=/path/to/dsh DSH_TERMINAL_KEYS=1 node scripts/webkit-mobile.mjs "file:$fixture/$package"
 ```
+
+### 终端输入弹窗
+
+在 DSH `0.2.2-rc.5` 的 iPhone 13 配置 WebKit 中，点按放大图标打开独立的终端输入弹窗。测试将可视窗口缩至 318 px 模拟键盘占位，弹窗和发送按钮均在可见区域；关闭保留草稿，重新打开可继续编辑，回车只换行，显式发送后关闭并执行多行命令。下方虚拟英文键盘的组合键行为保持原样。DOM 回归另覆盖可视窗口偏移、选区保留及输入法合成期间不发送。复用上节的终端复现命令。
