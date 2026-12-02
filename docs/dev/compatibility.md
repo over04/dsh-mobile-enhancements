@@ -2,7 +2,9 @@
 
 范围：截至 2026-12-02，npm 上 `@deepseek-ai/dsh` 发布的全部 22 个 0.2 系列版本。测试环境：Linux x86_64、Node.js 24.22.3。
 
-**结果：22/22 通过文件菜单及终端交互回归。首次兼容性验证中，21/22 通过 Git 安装及配置，21/22 通过 Web 启动及插件资源加载。**
+**首次版本矩阵：22/22 通过 DOM 交互回归，21/22 通过 Git 安装及配置，21/22 通过 Web 启动及插件资源加载。**
+
+这份矩阵记录每个 DSH 版本的基础验证。下文单列真实 DSH Web + 移动 WebKit 的功能测试及用户反馈，不把 DOM 交互或资源加载算作真机结果。
 
 - **交互测试**：逐版对照官方源码标签，在 DOM 测试中执行该版侧栏定位函数，验证点按文件菜单、文件操作隔离及终端中文输入。通用回归覆盖 Better Sidebar 文件树、已有官方菜单按钮去重和插件卸载。
 - **Git 安装及配置**：使用该版 DSH CLI，在独立 Web profile 安装 Git 分支，核对活动 bundle 和 `--dump-config` 中的插件入口。
@@ -47,7 +49,7 @@ DSH_UPSTREAM=/path/to/deepseek-harness npm test
 DSH_MATRIX_WEB=1 node scripts/cli-matrix.mjs
 ```
 
-## 移动 WebKit 兼容性
+## 移动 WebKit 与真机反馈
 
 在真实 DSH `0.2.2-rc.5` Web 实例上，以 iPhone 13 触屏配置运行 WebKit。分别测试原生文件树和同时启用 Better Sidebar `0.33.0` 的文件树：
 
@@ -63,6 +65,9 @@ DSH_MATRIX_WEB=1 node scripts/cli-matrix.mjs
 | 插件 | 插件版本 | DSH 版本 | 测试环境 | 结果 |
 | --- | --- | --- | --- | --- |
 | [Better Sidebar](https://github.com/omdsh-dev/DSH-better-sidebar) | `0.33.0` | `0.2.2-rc.5` | iPhone 13 配置的 WebKit | 通过：工作区根目录、子目录和文件的「⋯」打开 Better Sidebar 自己的右键菜单；行高与侧栏工具栏不变，点目录照常展开，DSH 原生终端能输入并执行命令。额外模拟菜单定位失效，确认「新建文件夹」能从屏幕内点开原生输入框。 |
+| DSH 内置机器翻译（实验） | 随 DSH 内置 | `0.2.2-rc.5` | 移动 WebKit + 本地模拟翻译服务 | 原生翻译入口可以使用；前三段译文增高时，内层正在阅读的段落留在原位。 |
+
+用户反馈：Safari 中与 Better Sidebar `0.33.0` 共用时，修复后「⋯」已能打开右键菜单。这条反馈仅覆盖菜单；下列终端和翻译结果为 WebKit 测试记录。
 
 ```sh
 npm ci
@@ -88,11 +93,24 @@ node scripts/webkit-translation.mjs
 DSH_PREFIX=/path/to/dsh/npm-prefix DSH_BIN=/path/to/dsh node scripts/webkit-dsh-translation.mjs
 ```
 
+### 终端：多行输入、虚拟键盘与放大
 
-### 多行终端和组合键
+预览版 [`0.1.1-dev.7`](https://github.com/over04/dsh-mobile-enhancements/commit/0f5abbccb8dba0827cfab60ef9547cc5d81e4d1f) 通过全部 17 项 npm 回归，并在真实 DSH `0.2.2-rc.5` 的 iPhone 13 配置 WebKit 中安装打包产物、点按按钮并核对实际终端输出。
 
-DSH `0.2.2-rc.5` 移动 WebKit 中验证：原生回车换行、发送多行、Ctrl + 原生字母、Ctrl + Alt + Shift + 方向键及 F2。用真实 PTY 验证 bracketed paste 模式下多行内容只送一次。
+| 验证项 | 结果 |
+| --- | --- |
+| 系统键盘输入及多行发送 | 已选 Ctrl 时，系统键盘输入 `c` 仍写入草稿；回车只换行，点「发送」后两行命令都执行。 |
+| 虚拟英文键盘 | 英文页提供 QWERTY 字母和数字键；实际点按虚拟 Ctrl + C，PTY 收到 `03`。 |
+| 方向键与功能键 | 虚拟 Ctrl + Alt + Shift + ↑ 和 F2 到达 PTY，收到 `1b 5b 31 3b 38 41` 与 `1b 4f 51`。 |
+| 输入框放大 | 点击「⛶」增高输入框，缩回后高度复原，草稿不丢失；DOM 回归另外核对选区保留。 |
+| 输入法和粘贴 | DOM 回归覆盖中文输入法合成期间、粘贴多行文字、xterm 接管粘贴时不重复发送，以及只读状态。此前版本另在真实 PTY 验证过 bracketed paste 多行只送一次。 |
+
+此处的移动 WebKit 结果来自 iPhone 触屏模拟；`0.1.1-dev.7` 的终端没有单独做实体 iPhone 测试。
 
 ```sh
-DSH_BIN=/path/to/dsh DSH_TERMINAL_KEYS=1 node scripts/webkit-mobile.mjs
+npm ci
+npx playwright-core install webkit
+fixture=$(mktemp -d)
+package=$(npm pack --pack-destination "$fixture" --silent)
+DSH_BIN=/path/to/dsh DSH_TERMINAL_KEYS=1 node scripts/webkit-mobile.mjs "file:$fixture/$package"
 ```
