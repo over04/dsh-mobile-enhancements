@@ -58,7 +58,11 @@ DSH_MATRIX_WEB=1 node scripts/cli-matrix.mjs
 | 直接点目录照常展开 | 通过 | 通过 |
 | DSH 原生终端收到中文并返回实际命令输出 | 通过 | 通过 |
 
-Better Sidebar 下也验证了工作区根目录的「⋯」。
+### 插件兼容性
+
+| 插件 | 插件版本 | DSH 版本 | 测试环境 | 结果 |
+| --- | --- | --- | --- | --- |
+| [Better Sidebar](https://github.com/omdsh-dev/DSH-better-sidebar) | `0.33.0` | `0.2.2-rc.5` | iPhone 13 配置的 WebKit | 通过：工作区根目录、子目录和文件的「⋯」打开 Better Sidebar 自己的右键菜单；行高与侧栏工具栏不变，点目录照常展开，DSH 原生终端能输入并执行命令。 |
 
 ```sh
 npm ci
