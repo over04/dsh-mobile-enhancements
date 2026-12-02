@@ -82,7 +82,7 @@ export function publish({ cwd = process.cwd(), devBase = START_DEV, log = consol
     const paths = new Set(lines(git(['ls-tree', '-r', '--name-only', source, '--', ...RUNTIME])))
     return RUNTIME.every(path => paths.has(path))
   }
-  const stableFingerprint = source => {
+  const runtimeFingerprint = source => {
     const manifest = read(source, MANIFEST)
     const lock = read(source, LOCK)
     if (!lock.packages?.['']) throw Error('Missing root lockfile metadata: ' + source)
@@ -124,11 +124,11 @@ export function publish({ cwd = process.cwd(), devBase = START_DEV, log = consol
 
   let stable = records.filter(row => row.channel === 'main').sort((a, b) => compareBase(b.base, a.base))[0]
   let stableBase = stable?.base ?? BASELINE
-  let lastFingerprint = stable && stableFingerprint(stable.source)
+  let lastFingerprint = stable && runtimeFingerprint(stable.source)
   const firstMainIndex = stable ? findStart(main, stable.source) : 0
   for (const source of main.slice(firstMainIndex)) {
     if (!hasRuntime(source)) continue
-    const fingerprint = stableFingerprint(source)
+    const fingerprint = runtimeFingerprint(source)
     if (fingerprint === lastFingerprint) continue
     stableBase = [stableBase[0], stableBase[1], nextNumber(stableBase[2])]
     artifact(source, stableBase.join('.'), 'main')
@@ -138,8 +138,14 @@ export function publish({ cwd = process.cwd(), devBase = START_DEV, log = consol
   const nextStable = [stableBase[0], stableBase[1], nextNumber(stableBase[2])]
   let preview = records.reduce((previous, row) =>
     row.channel === 'dev' && compareBase(row.base, nextStable) === 0 ? Math.max(previous, row.preview) : previous, 0)
+  const baseline = dev[firstDevIndex - 1]
+  let priorRuntime = hasRuntime(baseline) ? runtimeFingerprint(baseline) : undefined
   for (const source of dev.slice(firstDevIndex)) {
-    if (publishedByChannel.dev.has(source) || !hasRuntime(source)) continue
+    if (!hasRuntime(source)) continue
+    const fingerprint = runtimeFingerprint(source)
+    const changed = fingerprint !== priorRuntime
+    priorRuntime = fingerprint
+    if (!changed || publishedByChannel.dev.has(source)) continue
     preview = nextNumber(preview)
     artifact(source, nextStable.join('.') + '-dev.' + preview, 'dev')
   }
