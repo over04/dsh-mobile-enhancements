@@ -62,7 +62,7 @@ DSH_MATRIX_WEB=1 node scripts/cli-matrix.mjs
 
 | 插件 | 插件版本 | DSH 版本 | 测试环境 | 结果 |
 | --- | --- | --- | --- | --- |
-| [Better Sidebar](https://github.com/omdsh-dev/DSH-better-sidebar) | `0.33.0` | `0.2.2-rc.5` | iPhone 13 配置的 WebKit | 通过：工作区根目录、子目录和文件的「⋯」打开 Better Sidebar 自己的右键菜单；行高与侧栏工具栏不变，点目录照常展开，DSH 原生终端能输入并执行命令。 |
+| [Better Sidebar](https://github.com/omdsh-dev/DSH-better-sidebar) | `0.33.0` | `0.2.2-rc.5` | iPhone 13 配置的 WebKit | 通过：工作区根目录、子目录和文件的「⋯」打开 Better Sidebar 自己的右键菜单；行高与侧栏工具栏不变，点目录照常展开，DSH 原生终端能输入并执行命令。额外模拟菜单定位失效，确认「新建文件夹」能从屏幕内点开原生输入框。 |
 
 ```sh
 npm ci

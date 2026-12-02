@@ -169,6 +169,36 @@ test('Better Sidebar owns the menu on its file, directory and root rows', async 
   assert.equal(rows[0].querySelector(marker), null)
 })
 
+test('Better Sidebar fallback positions only the new native menu, not the tree or another menu', async (t) => {
+  const h = mount(t, { body: markup + '<div class="hash_explorerBody">' +
+    '<div class="hash_explorerRow" title="/repo/file.txt">file.txt</div></div>' })
+  const portal = () => {
+    const menu = h.document.createElement('div')
+    menu.setAttribute('role', 'menu')
+    menu.setAttribute('data-anchor-side', 'bottom')
+    menu.style.left = '2000px'
+    menu.getBoundingClientRect = () => ({ left: 2000, right: 2200, top: 100, bottom: 280, width: 200, height: 180 })
+    h.document.body.append(menu)
+    return menu
+  }
+  const row = h.surface('[title="/repo/file.txt"]')
+  const control = row.querySelector(marker)
+  control.getBoundingClientRect = () => ({ left: 980, right: 1010, top: 720, bottom: 740 })
+  const unrelated = portal()
+  let native
+  row.addEventListener('contextmenu', event => {
+    event.preventDefault()
+    row.setAttribute('data-dsh-selected', 'true')
+    h.win.setTimeout(() => { native = portal() }, 0)
+  })
+  control.click()
+  await h.tick()
+  assert.equal(native.style.left, '810px')
+  assert.equal(native.style.top, '532px')
+  assert.equal(unrelated.style.left, '2000px')
+  assert.equal(row.getAttribute('style'), null)
+})
+
 test('a single press on each row menu opens the correct native target without opening the file or changing the toolbar', (t) => {
   const h = mount(t)
   const marker = '[data-dsh-mobile-enhancements="file-menu"]'

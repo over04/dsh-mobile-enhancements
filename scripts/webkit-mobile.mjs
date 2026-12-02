@@ -108,7 +108,21 @@ try {
     const { before, original } = await rowHeights(entry)
     assert.equal(before, original, 'The row height stays unchanged')
     await action.tap()
-    await menu.getByRole('menuitem', { name: expected, exact: true }).waitFor()
+    const actionItem = menu.getByRole('menuitem', { name: expected, exact: true })
+    await actionItem.waitFor()
+    // Playwright "visible" alone accepts off-screen menus. Check what iOS
+    // can actually hit without scrolling the document to reveal a portal.
+    await page.waitForFunction(label => {
+      const buttons = [...document.querySelectorAll('[role="menuitem"]')]
+      return buttons.some(item => {
+        if (item.textContent.trim() !== label) return false
+        const box = item.getBoundingClientRect()
+        const x = box.left + box.width / 2
+        const y = box.top + box.height / 2
+        const hit = document.elementFromPoint(x,y)
+        return hit && item.contains(hit)
+      })
+    }, expected, { timeout: 4000 })
     assert.deepEqual(await menuLabels(), desktop, 'Tap opens the same menu as right click')
   }
   await matchDesktopMenu(row, better ? 'Download' : 'Copy file path')
@@ -123,6 +137,26 @@ try {
     const root = explorer.filter({ hasText: 'default-workspace' })
     await matchDesktopMenu(root, 'New folder')
     await dismiss()
+    // Simulate Safari failing the native CSS anchor fallback. The portal
+    // still exists and the row is selected, but the menu is off-screen.
+    const brokenAnchor = await page.addStyleTag({
+      content: 'body > [role="menu"][data-anchor-side]:not([data-context-menu]) { left: calc(100vw + 24px); right: auto; position-try-fallbacks: none; }',
+    })
+    await root.locator(actionSelector).tap()
+    const createFolder = menu.getByRole('menuitem', { name: 'New folder', exact: true })
+    await createFolder.waitFor()
+    await page.waitForFunction(() => {
+      const item = [...document.querySelectorAll('[role="menuitem"]')].find(node => node.textContent.trim() === 'New folder')
+      if (!item) return false
+      const box = item.getBoundingClientRect()
+      return item.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
+    }, undefined, { timeout: 4000 })
+    await createFolder.tap()
+    const newFolder = page.getByRole('textbox', { name: 'New folder', exact: true })
+    await newFolder.waitFor()
+    await newFolder.press('Escape')
+    await newFolder.waitFor({ state: 'hidden' })
+    await brokenAnchor.evaluate(node => node.remove())
     await folder.locator('span').first().tap()
     await explorer.filter({ hasText: 'child.txt' }).waitFor()
   } else {
