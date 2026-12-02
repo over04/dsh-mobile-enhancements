@@ -99,14 +99,19 @@ try {
   const matchDesktopMenu = async (entry, expected) => {
     const primary = entry.getByRole('button').first()
     assert.equal(await entry.evaluate(node => getComputedStyle(node).userSelect), 'none')
+    const label = primary.locator('span').last()
+    assert.equal(await label.evaluate(node => getComputedStyle(node).userSelect), 'none')
     await primary.click({ button: 'right' })
     await menu.getByRole('menuitem', { name: expected, exact: true }).waitFor()
     const desktop = await menuLabels()
     await dismiss()
-    await sendTouch(primary, 'touchstart')
+    await sendTouch(label, 'touchstart')
+    assert.equal(await label.evaluate(node => node.dispatchEvent(new Event('selectstart', {
+      bubbles: true, cancelable: true,
+    }))), false)
     await menu.getByRole('menuitem', { name: expected, exact: true }).waitFor()
     assert.deepEqual(await menuLabels(), desktop, 'Long press opens the same menu as right click')
-    assert.equal(await sendTouch(primary, 'touchend'), true, 'Release does not activate the row')
+    assert.equal(await sendTouch(label, 'touchend'), true, 'Release does not activate the row')
   }
   await matchDesktopMenu(row, 'Copy file path')
   if (process.env.DSH_SCREENSHOTS) {

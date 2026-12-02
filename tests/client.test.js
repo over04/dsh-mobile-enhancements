@@ -133,6 +133,38 @@ test('long press opens the native file, folder, root and unpreviewable-file menu
   }
 })
 
+test('a touch pointer still works with desktop device detection and selection cannot start on the filename', async (t) => {
+  const h = mount(t, { touch: false, body: markup.replace('>example.txt</button>', '><span>example.txt</span></button>') })
+  const label = h.surface('[data-files-path="/repo/example.txt"] button span')
+  const pointer = (type, x = 12, y = 26) => {
+    const event = new h.win.MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y })
+    Object.defineProperties(event, {
+      pointerType: { value: 'touch' }, pointerId: { value: 2 }, isPrimary: { value: true },
+    })
+    label.dispatchEvent(event)
+  }
+  const selection = () => label.dispatchEvent(new h.win.Event('selectstart', { bubbles: true, cancelable: true }))
+  assert.equal(selection(), true, 'desktop text selection is unchanged')
+  pointer('pointerdown')
+  assert.ok(h.surface('style' + marker))
+  assert.equal(selection(), false, 'cancel browser selection before the hold elapses')
+  await h.waitHold()
+  pointer('pointerup')
+  assert.equal(h.history.at(-1)?.target.value.path, '/repo/example.txt')
+  assert.equal(h.history.length, 1)
+  pointer('pointerdown')
+  h.sendTouch(label, 'touchstart')
+  await h.waitHold()
+  pointer('pointerup')
+  assert.equal(h.sendTouch(label, 'touchend').defaultPrevented, true)
+  assert.equal(h.history.length, 2, 'both event families report the gesture only once')
+  pointer('pointerdown')
+  pointer('pointermove', 12, 61)
+  pointer('pointercancel')
+  await h.waitHold()
+  assert.equal(h.history.length, 2, 'a pan cancels the hold')
+})
+
 test('short taps and scrolling are not consumed; accessory controls keep their own action', async (t) => {
   const h = mount(t, { body: markup.replace('example.txt</button></div>', 'example.txt</button><button data-accessory>@文件</button></div>') })
   const row = h.surface('[data-files-path="/repo/example.txt"] button')
