@@ -103,82 +103,70 @@ function mount(t, { touch = true, body = markup, legacy = false, noKinds = false
       target.dispatchEvent(event)
       return event
     },
-    waitHold: () => new Promise(resolve => win.setTimeout(resolve, 520)),
     form: () => document.querySelector(marker + '[data-dsh-mobile-enhancements="terminal"]'),
   }
 }
 
-test('long press opens the native file, folder, root and unpreviewable-file menus while keeping the toolbar untouched', async (t) => {
+test('root actions are reachable without intercepting native events or changing styles', (t) => {
   const h = mount(t)
-  const cases = [
-    ['[data-files-path="/repo/example.txt"] button', 'file', '/repo/example.txt'],
-    ['[data-files-path="/repo/src"] button', 'directory', '/repo/src'],
-    ['[data-files-page] header span', 'directory', '/repo'],
-    ['[data-files-path="/repo/no-viewer.bin"] span', 'file', '/repo/no-viewer.bin'],
-  ]
-  assert.equal(h.document.querySelector('[data-dockkit-strip] ' + marker), null)
-  for (const [selector, kind, path] of cases) {
-    const target = h.surface(selector)
-    h.sendTouch(target, 'touchstart')
-    const context = new h.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true })
-    assert.equal(target.dispatchEvent(context), false)
-    await h.waitHold()
-    assert.equal(h.sendTouch(target, 'touchend').defaultPrevented, true)
-    const last = h.history.at(-1)
-    assert.equal(last.target.kind, kind)
-    assert.equal(last.target.value.path, path)
-    assert.equal(last.target.value.sessionId, 's')
-    assert.deepEqual({ ...last.point }, { x: 12, y: 26 })
-    if (kind === 'file') assert.equal(last.target.value.paneId, 'p')
-  }
+  const root = h.surface('[data-files-page] header span')
+  const accessory = root.nextElementSibling
+  const path = h.surface('[data-files-path="/repo/example.txt"] button')
+  assert.equal(path.dispatchEvent(new h.win.Event('selectstart', { bubbles: true, cancelable: true })), true)
+  assert.equal(path.dispatchEvent(new h.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true })), true)
+  assert.equal(h.sendTouch(path, 'touchstart').defaultPrevented, false)
+  assert.equal(h.sendTouch(path, 'touchend').defaultPrevented, false)
+  assert.equal(accessory.getAttribute('aria-label'), '文件操作: repo')
+  accessory.click()
+  assert.equal(h.history.at(-1)?.target.value.path, '/repo')
+  assert.equal(h.history.at(-1)?.target.kind, 'directory')
+  assert.equal(path.getAttribute('style'), null)
 })
 
-test('a touch pointer still works with desktop device detection and selection cannot start on the filename', async (t) => {
-  const h = mount(t, { touch: false, body: markup.replace('>example.txt</button>', '><span>example.txt</span></button>') })
-  const label = h.surface('[data-files-path="/repo/example.txt"] button span')
-  const pointer = (type, x = 12, y = 26) => {
-    const event = new h.win.MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y })
-    Object.defineProperties(event, {
-      pointerType: { value: 'touch' }, pointerId: { value: 2 }, isPrimary: { value: true },
-    })
-    label.dispatchEvent(event)
-  }
-  const selection = () => label.dispatchEvent(new h.win.Event('selectstart', { bubbles: true, cancelable: true }))
-  assert.equal(selection(), true, 'desktop text selection is unchanged')
-  pointer('pointerdown')
-  assert.ok(h.surface('style' + marker))
-  assert.equal(selection(), false, 'cancel browser selection before the hold elapses')
-  await h.waitHold()
-  pointer('pointerup')
-  assert.equal(h.history.at(-1)?.target.value.path, '/repo/example.txt')
-  assert.equal(h.history.length, 1)
-  pointer('pointerdown')
-  h.sendTouch(label, 'touchstart')
-  await h.waitHold()
-  pointer('pointerup')
-  assert.equal(h.sendTouch(label, 'touchend').defaultPrevented, true)
-  assert.equal(h.history.length, 2, 'both event families report the gesture only once')
-  pointer('pointerdown')
-  pointer('pointermove', 12, 61)
-  pointer('pointercancel')
-  await h.waitHold()
-  assert.equal(h.history.length, 2, 'a pan cancels the hold')
+test('existing DSH touch-menu is preserved and not duplicated', async (t) => {
+  const h = mount(t, { body: markup.replace('example.txt</button>', 'example.txt</button>' +
+    '<div><button aria-haspopup="menu" data-context-menu-trigger>原生菜单</button></div>') })
+  const row = h.surface('[data-files-path="/repo/example.txt"]')
+  assert.equal(row.querySelector(marker), null)
+  const builtIn = row.querySelector('[aria-haspopup="menu"]')
+  builtIn.remove()
+  await h.tick()
+  assert.equal(row.querySelectorAll(marker).length, 1)
 })
 
-test('short taps and scrolling are not consumed; accessory controls keep their own action', async (t) => {
-  const h = mount(t, { body: markup.replace('example.txt</button></div>', 'example.txt</button><button data-accessory>@文件</button></div>') })
-  const row = h.surface('[data-files-path="/repo/example.txt"] button')
-  const accessory = h.surface('[data-accessory]')
-  h.sendTouch(row, 'touchstart')
-  assert.equal(h.sendTouch(row, 'touchend').defaultPrevented, false)
-  h.sendTouch(row, 'touchstart')
-  h.sendTouch(row, 'touchmove', 12, 50)
-  assert.equal(h.sendTouch(row, 'touchend').defaultPrevented, false)
-  h.sendTouch(accessory, 'touchstart')
-  await h.waitHold()
-  assert.equal(h.sendTouch(accessory, 'touchend').defaultPrevented, false)
-  assert.deepEqual(h.history, [])
-  assert.equal(row.dispatchEvent(new h.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true })), true)
+test('Better Sidebar owns the menu on its file, directory and root rows', async (t) => {
+  const better = `<div class="hash_explorerBody">
+    <div class="hash_explorerRow" title="/repo">repo<button>引用</button></div>
+    <div class="hash_explorerRow hash_explorerDir" title="/repo/nested/src" role="button" tabindex="0">nested/src<button>引用</button></div>
+    <div class="hash_explorerRow" title="/repo/example.txt" role="button" tabindex="0">example.txt<button>引用</button></div>
+    <div class="hash_explorerRowSelected" title="/repo/other" role="button"></div>
+    <div class="hash_explorerRow" title="rename"><input></div></div>
+    <div class="hash_explorerRow" title="outside">Outside the explorer</div>`
+  const h = mount(t, { body: markup + better })
+  const rows = [...h.document.querySelectorAll('.hash_explorerBody [title^="/repo"]')].slice(0, 3)
+  const expected = []
+  for (const row of rows) {
+    let primaryClicks = 0, accessoryClicks = 0, rowKeys = 0
+    row.addEventListener('contextmenu', event => { event.preventDefault(); expected.push([row.title, event.button]) })
+    row.addEventListener('click', () => primaryClicks++)
+    row.addEventListener('keydown', () => rowKeys++)
+    row.firstElementChild.addEventListener('click', event => { event.stopPropagation(); accessoryClicks++ })
+    const control = row.querySelector(marker)
+    assert.ok(control)
+    control.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    control.click()
+    row.firstElementChild.click()
+    assert.equal(primaryClicks, 0)
+    assert.equal(accessoryClicks, 1)
+    assert.equal(rowKeys, 0)
+    assert.equal(row.querySelectorAll(marker).length, 1)
+  }
+  assert.deepEqual(expected, [['/repo', 2], ['/repo/nested/src', 2], ['/repo/example.txt', 2]])
+  assert.deepEqual(h.history, [], 'Better Sidebar events never open the DSH file menu')
+  for (const invalid of ['outside', '/repo/other', 'rename']) assert.equal(h.surface('[title="' + invalid + '"]').querySelector(marker), null)
+  rows[0].remove()
+  await h.tick()
+  assert.equal(rows[0].querySelector(marker), null)
 })
 
 test('a single press on each row menu opens the correct native target without opening the file or changing the toolbar', (t) => {
@@ -247,7 +235,7 @@ test('desktop stays unchanged; dynamic activation and disposal leave no controls
   assert.equal(h.document.querySelector(marker), null)
   assert.equal(h.state.size(), 0)
   assert.equal(h.opener.size(), 0)
-  await h.waitHold()
+  await h.tick()
   assert.deepEqual(h.history, [])
 })
 
@@ -274,9 +262,7 @@ test('early 0.2 opens its file-action fallback and uses a keyed terminal view', 
   const file = h.surface('[data-files-path="/repo/example.txt"] button')
   let opened = 0
   file.addEventListener('click', () => opened++)
-  h.sendTouch(file, 'touchstart')
-  await h.waitHold()
-  assert.equal(h.sendTouch(file, 'touchend').defaultPrevented, true)
+  file.parentElement.querySelector(marker).click()
   const fallback = h.surface('[data-dsh-mobile-enhancements="fallback"]')
   assert.ok(fallback)
   fallback.querySelector('button').click()
@@ -286,11 +272,10 @@ test('early 0.2 opens its file-action fallback and uses a keyed terminal view', 
   assert.deepEqual(h.writes, [['\r', true]])
 })
 
-test('transition releases route long press to native menus without a registered-kinds observable', async (t) => {
+test('transition releases route a tap to native menus without a registered-kinds observable', async (t) => {
   const h = mount(t, { noKinds: true, directView: true })
   const file = h.surface('[data-files-path="/repo/example.txt"] button')
-  h.sendTouch(file, 'touchstart')
-  await h.waitHold()
+  file.closest('[data-files-entry]').querySelector(marker).click()
   assert.equal(h.history.at(-1).target.kind, 'file')
   assert.ok(h.form())
 })
@@ -303,10 +288,8 @@ if (upstream) for (const version of names) {
     if (contract.flatRows) body = body.replace('data-files-page', 'data-files-root="/repo"')
       .replace('<div><button>example.txt</button></div>', '<button>example.txt</button>')
     const h = mount(t, { ...contract, body })
-    const row = h.surface('[data-files-path="/repo/example.txt"] button')
-    h.sendTouch(row, 'touchstart')
-    await h.waitHold()
-    assert.equal(h.sendTouch(row, 'touchend').defaultPrevented, true)
+    const row = h.surface('[data-files-path="/repo/example.txt"]')
+    row.querySelector(marker).click()
     if (contract.legacy) assert.ok(h.surface('[data-dsh-mobile-enhancements="fallback"]'))
     else assert.equal(h.history.at(-1)?.target?.value?.path, '/repo/example.txt')
     assert.equal(h.surface('[data-dockkit-strip] ' + marker), null)

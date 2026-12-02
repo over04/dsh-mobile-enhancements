@@ -2,9 +2,9 @@
 
 范围：截至 2026-12-02，npm 上 `@deepseek-ai/dsh` 发布的全部 22 个 0.2 系列版本。测试环境：Linux x86_64、Node.js 24.22.3。
 
-**结果：22/22 通过交互测试，21/22 通过 Git 安装及配置，21/22 通过 Web 启动及插件资源加载。**
+**结果：22/22 通过文件菜单及终端交互回归。首次兼容性验证中，21/22 通过 Git 安装及配置，21/22 通过 Web 启动及插件资源加载。**
 
-- **交互测试**：逐版对照官方源码标签，在 DOM 测试中执行该版侧栏定位函数，验证长按文件和目录时的菜单目标、单击及滑动行为，以及终端中文输入。另有 8 项通用回归测试。
+- **交互测试**：逐版对照官方源码标签，在 DOM 测试中执行该版侧栏定位函数，验证点按文件菜单、文件操作隔离及终端中文输入。通用回归覆盖 Better Sidebar 文件树、已有官方菜单按钮去重和插件卸载。
 - **Git 安装及配置**：使用该版 DSH CLI，在独立 Web profile 安装 Git 分支，核对活动 bundle 和 `--dump-config` 中的插件入口。
 - **Web 启动及资源**：实际启动该版 DSH Web，检查页面启动图和插件浏览器脚本的 HTTP 响应。
 
@@ -47,16 +47,22 @@ DSH_UPSTREAM=/path/to/deepseek-harness npm test
 DSH_MATRIX_WEB=1 node scripts/cli-matrix.mjs
 ```
 
-## 0.2.2-rc.5 移动 WebKit
+## 移动 WebKit 兼容性
 
-插件 0.1.1 保留 DSH 原生分栏控件的布局占位，让侧栏的宽度测量稳定。回归测试在 iPhone 13 触屏配置的 WebKit 中启动真实 DSH Web，插件 0.1.2 恢复原生顶部工具栏。0.1.3 在文件名上抑制系统文本选择，并同时识别触摸和触摸指针事件。浏览器回归逐项比对长按和右键打开的文件、目录菜单，核对正常点按仍可展开目录，并通过输入框执行命令、检查终端回显。
+在真实 DSH `0.2.2-rc.5` Web 实例上，以 iPhone 13 触屏配置运行 WebKit。分别测试原生文件树和同时启用 Better Sidebar `0.33.0` 的文件树：
+
+| 验证项 | DSH 原生文件树 | Better Sidebar 文件树 |
+| --- | --- | --- |
+| 文件、目录「⋯」与各自的右键菜单一致 | 通过 | 通过 |
+| 注入按钮前后行高相同，顶部工具栏无新增控件 | 通过 | 通过 |
+| 直接点目录照常展开 | 通过 | 通过 |
+| DSH 原生终端收到中文并返回实际命令输出 | 通过 | 通过 |
+
+Better Sidebar 下也验证了工作区根目录的「⋯」。
 
 ```sh
 npm ci
 npx playwright-core install webkit
 DSH_BIN=/path/to/dsh node scripts/webkit-mobile.mjs
+DSH_BIN=/path/to/dsh BETTER_SIDEBAR=dsh-better-sidebar@0.33.0 node scripts/webkit-mobile.mjs
 ```
-
-### 文件行点按入口
-
-使用 DSH `0.2.2-rc.5` 的移动 WebKit 页面检查文件和目录行的「⋯」。点按入口与桌面右键打开相同菜单；直接点目录仍能展开，侧栏顶部使用 DSH 原有工具栏。

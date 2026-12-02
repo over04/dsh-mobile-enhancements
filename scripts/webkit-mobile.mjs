@@ -45,6 +45,7 @@ try {
   for (const dir of [home, workspace, env.PNPM_HOME, env.XDG_CACHE_HOME]) await mkdir(dir, { recursive: true })
   await writeFile(join(workspace, 'example.txt'), 'Mobile DSH test file\n')
   await mkdir(join(workspace, 'folder'))
+  await writeFile(join(workspace, 'folder', 'child.txt'), 'Folder expansion fixture\n')
   await writeFile(patch, `- id: workspace-controller
   config:
     documentsDirectory: ${JSON.stringify(documents)}
@@ -54,8 +55,10 @@ try {
   config:
     enabled: false
 `)
-  const install = spawn(binary, ['plugin', '--profile', 'web', 'add', spec, '--store-dir', join(fixture, 'store')], { env, cwd: fixture, stdio: 'inherit' })
-  assert.equal((await exited(install)).code, 0, 'Git install')
+  for (const source of [process.env.BETTER_SIDEBAR, spec].filter(Boolean)) {
+    const install = spawn(binary, ['plugin', '--profile', 'web', 'add', source, '--store-dir', process.env.DSH_TEST_STORE ?? join(fixture, 'store')], { env, cwd: fixture, stdio: 'inherit' })
+    assert.equal((await exited(install)).code, 0, 'Plugin install: ' + source)
+  }
   server = spawn(binary, ['web', '--patch', patch, '--port', '0', '--no-open'], { env, cwd: workspace })
   serverExit = exited(server)
   const url = await boot(server, serverExit)
@@ -74,62 +77,60 @@ try {
   if (await continueButton.isVisible()) await continueButton.tap()
   await expand.tap()
   await page.locator('[data-sidebar-right-guide-entry="files"]').tap()
-  const row = page.locator('[data-files-entry="file"]:visible').filter({ hasText: 'example.txt' })
-  const folder = page.locator('[data-files-entry="directory"]:visible').filter({ hasText: 'folder' })
+  const better = Boolean(process.env.BETTER_SIDEBAR)
+  const explorer = page.locator('[class*="explorerBody"] [class*="explorerRow"][title]:visible')
+  const row = better ? explorer.filter({ hasText: 'example.txt' })
+    : page.locator('[data-files-entry="file"]:visible').filter({ hasText: 'example.txt' })
+  const folder = better ? explorer.filter({ hasText: 'folder' })
+    : page.locator('[data-files-entry="directory"]:visible').filter({ hasText: 'folder' })
   const menu = page.getByRole('menu')
   const menuLabels = () => menu.getByRole('menuitem').allTextContents()
   const dismiss = async () => { await page.keyboard.press('Escape'); await menu.waitFor({ state: 'hidden' }) }
   const toolbar = page.locator('[data-dockkit-strip]:visible')
   assert.equal(await toolbar.locator('[data-dsh-mobile-enhancements]').count(), 0, 'Keep the original toolbar')
-  const sendTouch = (target, type, dy = 0) => target.evaluate((node, { type, dy }) => {
-    const bounds = node.getBoundingClientRect()
-    const props = { identifier: 1, clientX: bounds.left + 8, clientY: bounds.top + 8 + dy, target: node }
-    let event
-    try {
-      const finger = new Touch(props)
-      event = new TouchEvent(type, { bubbles: true, cancelable: true,
-        touches: type === 'touchend' ? [] : [finger], changedTouches: [finger] })
-    } catch {
-      event = new Event(type, { bubbles: true, cancelable: true })
-      Object.defineProperties(event, { touches: { value: type === 'touchend' ? [] : [props] }, changedTouches: { value: [props] } })
-    }
-    node.dispatchEvent(event)
-    return event.defaultPrevented
-  }, { type, dy })
+  const actionSelector = '[data-dsh-mobile-enhancements="file-menu"]'
+  const rowHeights = entry => entry.evaluate((node, selector) => {
+    const button = node.querySelector(selector)
+    const line = button?.parentElement ?? node
+    const before = line.getBoundingClientRect().height
+    if (button) button.style.setProperty('display', 'none', 'important')
+    const original = line.getBoundingClientRect().height
+    if (button) button.style.removeProperty('display')
+    return { before, original }
+  }, actionSelector)
   const matchDesktopMenu = async (entry, expected) => {
-    const primary = entry.getByRole('button').first()
-    assert.equal(await entry.evaluate(node => getComputedStyle(node).userSelect), 'none')
-    const label = primary.locator('span').last()
-    assert.equal(await label.evaluate(node => getComputedStyle(node).userSelect), 'none')
+    const primary = better ? entry.locator('span').first() : entry.getByRole('button').first()
     await primary.click({ button: 'right' })
     await menu.getByRole('menuitem', { name: expected, exact: true }).waitFor()
     const desktop = await menuLabels()
     await dismiss()
-    const action = entry.locator('[data-dsh-mobile-enhancements="file-menu"]')
+    const action = entry.locator(actionSelector)
+    const { before, original } = await rowHeights(entry)
+    assert.equal(before, original, 'The row height stays unchanged')
     await action.tap()
     await menu.getByRole('menuitem', { name: expected, exact: true }).waitFor()
     assert.deepEqual(await menuLabels(), desktop, 'Tap opens the same menu as right click')
-    await dismiss()
-    await sendTouch(label, 'touchstart')
-    assert.equal(await label.evaluate(node => node.dispatchEvent(new Event('selectstart', {
-      bubbles: true, cancelable: true,
-    }))), false)
-    await menu.getByRole('menuitem', { name: expected, exact: true }).waitFor()
-    assert.deepEqual(await menuLabels(), desktop, 'Long press opens the same menu as right click')
-    assert.equal(await sendTouch(label, 'touchend'), true, 'Release does not activate the row')
   }
-  await matchDesktopMenu(row, 'Copy file path')
+  await matchDesktopMenu(row, better ? 'Download' : 'Copy file path')
   if (process.env.DSH_SCREENSHOTS) {
     await mkdir(process.env.DSH_SCREENSHOTS, { recursive: true })
     await page.screenshot({ path: join(process.env.DSH_SCREENSHOTS, 'files.png') })
   }
   await dismiss()
-  await matchDesktopMenu(folder, 'Copy folder path')
+  await matchDesktopMenu(folder, better ? 'New folder' : 'Copy folder path')
   await dismiss()
-  const foldButton = folder.getByRole('button').first()
-  const wasExpanded = await foldButton.getAttribute('aria-expanded')
-  await foldButton.tap()
-  assert.notEqual(await foldButton.getAttribute('aria-expanded'), wasExpanded, 'A normal tap still expands the folder')
+  if (better) {
+    const root = explorer.filter({ hasText: 'default-workspace' })
+    await matchDesktopMenu(root, 'New folder')
+    await dismiss()
+    await folder.locator('span').first().tap()
+    await explorer.filter({ hasText: 'child.txt' }).waitFor()
+  } else {
+    const foldButton = folder.getByRole('button').first()
+    const wasExpanded = await foldButton.getAttribute('aria-expanded')
+    await foldButton.tap()
+    assert.notEqual(await foldButton.getAttribute('aria-expanded'), wasExpanded, 'A normal tap still expands the folder')
+  }
   assert.equal(await toolbar.locator('[data-dsh-mobile-enhancements]').count(), 0, 'Do not add a toolbar button')
   await page.getByRole('button', { name: 'New tab', exact: true }).tap()
   await page.locator('[data-sidebar-right-guide-entry="terminal"]').getByRole('button', { name: /^New terminal/ }).tap()
@@ -139,7 +140,8 @@ try {
   await page.locator('.xterm-rows').getByText('DSH_MOBILE_OK_已收到', { exact: false }).waitFor({ state: 'attached' })
   if (process.env.DSH_SCREENSHOTS) await page.screenshot({ path: join(process.env.DSH_SCREENSHOTS, 'terminal.png') })
   assert.deepEqual(renderErrors, [], 'Side panel should not enter a render loop')
-  console.log('PASS: mobile WebKit single-tap file and folder menus match right-click; original toolbar and shell input')
+  console.log('PASS: mobile WebKit menus match right-click; original row heights, toolbar and DSH shell input' +
+    (better ? ' with ' + process.env.BETTER_SIDEBAR : ''))
 } finally {
   await browser?.close()
   if (server?.exitCode === null) {
