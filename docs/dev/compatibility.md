@@ -70,3 +70,11 @@ npx playwright-core install webkit
 DSH_BIN=/path/to/dsh node scripts/webkit-mobile.mjs
 DSH_BIN=/path/to/dsh BETTER_SIDEBAR=dsh-better-sidebar@0.33.0 node scripts/webkit-mobile.mjs
 ```
+
+### Better Sidebar 0.33.0 末行菜单
+
+在 DSH `0.2.2-rc.5` 的 iPhone 尺寸 WebKit 中，以简体中文打开 Better Sidebar `0.33.0`，滚动 30 多行文件树至末尾，点按 `README.md` 的菜单。检查「已选择 1 项」出现，并从原生菜单下载同名文件。桌面右键对照组呈现同一组动作。未注入故障时，旧版和修复版均通过上述浏览器用例。另设原生弹层延迟出现和打开后增高的回归用例：旧版未把延迟弹层拉回可见区域，修复版通过。此组浏览器用例不是 iPhone 真机测试。
+
+```sh
+DSH_WEB_LOCALE=zh-CN BETTER_SIDEBAR=dsh-better-sidebar@0.33.0 DSH_BIN=/path/to/dsh node scripts/webkit-mobile.mjs file:"$PWD"
+```

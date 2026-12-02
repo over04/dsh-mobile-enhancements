@@ -177,7 +177,12 @@ test('Better Sidebar fallback positions only the new native menu, not the tree o
     menu.setAttribute('role', 'menu')
     menu.setAttribute('data-anchor-side', 'bottom')
     menu.style.left = '2000px'
-    menu.getBoundingClientRect = () => ({ left: 2000, right: 2200, top: 100, bottom: 280, width: 200, height: 180 })
+    menu.getBoundingClientRect = () => {
+      const left = Number.parseFloat(menu.style.left)
+      const top = Number.parseFloat(menu.style.top || '100px')
+      const height = menu.childElementCount > 0 ? 540 : 180
+      return { left, right: left + 200, top, bottom: top + height, width: 200, height }
+    }
     h.document.body.append(menu)
     return menu
   }
@@ -189,14 +194,22 @@ test('Better Sidebar fallback positions only the new native menu, not the tree o
   row.addEventListener('contextmenu', event => {
     event.preventDefault()
     row.setAttribute('data-dsh-selected', 'true')
-    h.win.setTimeout(() => { native = portal() }, 0)
+    h.win.setTimeout(() => { native = portal() }, 200)
   })
   control.click()
-  await h.tick()
+  await new Promise(resolve => h.win.setTimeout(resolve, 250))
   assert.equal(native.style.left, '810px')
   assert.equal(native.style.top, '532px')
+  assert.equal(native.style.getPropertyPriority('left'), 'important')
+  native.append(h.document.createElement('button'))
+  await h.tick()
+  assert.equal(native.style.top, '172px', 'the late menu content must remain above the final row')
   assert.equal(unrelated.style.left, '2000px')
   assert.equal(row.getAttribute('style'), null)
+  native.remove()
+  await h.tick()
+  assert.equal(native.style.left, '2000px')
+  assert.equal(native.style.top, '')
 })
 
 test('a single press on each row menu opens the correct native target without opening the file or changing the toolbar', (t) => {

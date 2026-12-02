@@ -43,7 +43,11 @@ async function boot(child, exit) {
 let browser, server, serverExit
 try {
   for (const dir of [home, workspace, env.PNPM_HOME, env.XDG_CACHE_HOME]) await mkdir(dir, { recursive: true })
-  await writeFile(join(workspace, 'example.txt'), 'Mobile DSH test file\n')
+  const filename = process.env.DSH_WEB_LOCALE === 'zh-CN' ? 'README.md' : 'example.txt'
+  await writeFile(join(workspace, filename), 'Mobile DSH test file\n')
+  if (process.env.DSH_WEB_LOCALE === 'zh-CN') {
+    for (let i = 0; i < 30; i++) await mkdir(join(workspace, 'dir-' + String(i).padStart(2, '0')))
+  }
   await mkdir(join(workspace, 'folder'))
   await writeFile(join(workspace, 'folder', 'child.txt'), 'Folder expansion fixture\n')
   await writeFile(patch, `- id: workspace-controller
@@ -63,7 +67,11 @@ try {
   serverExit = exited(server)
   const url = await boot(server, serverExit)
   browser = await webkit.launch(process.env.WEBKIT_EXECUTABLE ? { executablePath: resolve(process.env.WEBKIT_EXECUTABLE) } : {})
-  const page = await browser.newPage({ ...devices['iPhone 13'], defaultTimeout: 15_000 })
+  const chinese = process.env.DSH_WEB_LOCALE === 'zh-CN'
+  const page = await browser.newPage({
+    ...devices['iPhone 13'], ...(chinese ? { locale: 'zh-CN', viewport: { width: 390, height: 526 } } : {}),
+    defaultTimeout: 15_000,
+  })
   const renderErrors = []
   page.on('console', line => {
     if (line.type() === 'error' && /slot entry crashed in 'rightbar\.session'|React error #185/.test(line.text())) {
@@ -71,7 +79,7 @@ try {
     }
   })
   await page.goto(url, { waitUntil: 'domcontentloaded' })
-  const continueButton = page.getByRole('button', { name: 'Continue', exact: true })
+  const continueButton = page.getByRole('button', { name: chinese ? /^(继续|Continue)$/ : 'Continue', exact: true })
   const expand = page.locator('[data-sidebar-right-expand]')
   await continueButton.or(expand).first().waitFor()
   if (await continueButton.isVisible()) await continueButton.tap()
@@ -79,8 +87,8 @@ try {
   await page.locator('[data-sidebar-right-guide-entry="files"]').tap()
   const better = Boolean(process.env.BETTER_SIDEBAR)
   const explorer = page.locator('[class*="explorerBody"] [class*="explorerRow"][title]:visible')
-  const row = better ? explorer.filter({ hasText: 'example.txt' })
-    : page.locator('[data-files-entry="file"]:visible').filter({ hasText: 'example.txt' })
+  const row = better ? explorer.filter({ hasText: filename })
+    : page.locator('[data-files-entry="file"]:visible').filter({ hasText: filename })
   const folder = better ? explorer.filter({ hasText: 'folder' })
     : page.locator('[data-files-entry="directory"]:visible').filter({ hasText: 'folder' })
   const menu = page.getByRole('menu')
@@ -125,17 +133,35 @@ try {
     }, expected, { timeout: 4000 })
     assert.deepEqual(await menuLabels(), desktop, 'Tap opens the same menu as right click')
   }
-  await matchDesktopMenu(row, better ? 'Download' : 'Copy file path')
+  const folderMenuText = chinese ? '新建文件夹' : 'New folder'
+  const betterDownload = chinese ? '下载' : 'Download'
+  if (better && chinese) {
+    await row.scrollIntoViewIfNeeded()
+    const placement = await row.evaluate(node => {
+      const body = node.closest('[class*="explorerBody"]')
+      const box = node.getBoundingClientRect()
+      return { bottom: box.bottom, paneBottom: body.getBoundingClientRect().bottom, count: body.querySelectorAll('[class*="explorerRow"][title]').length }
+    })
+    assert.ok(placement.count > 30 && placement.bottom >= placement.paneBottom - 45, JSON.stringify(placement))
+  }
+  await matchDesktopMenu(row, better ? betterDownload : chinese ? '复制文件路径' : 'Copy file path')
+  if (better && chinese) {
+    await page.getByRole('toolbar', { name: '已选择 1 项', exact: true }).waitFor()
+    const download = page.waitForEvent('download')
+    await menu.getByRole('menuitem', { name: betterDownload, exact: true }).tap()
+    assert.equal((await download).suggestedFilename(), filename, 'invoke the native Better Sidebar download')
+    await menu.waitFor({ state: 'hidden' })
+  }
   if (process.env.DSH_SCREENSHOTS) {
     await mkdir(process.env.DSH_SCREENSHOTS, { recursive: true })
     await page.screenshot({ path: join(process.env.DSH_SCREENSHOTS, 'files.png') })
   }
   await dismiss()
-  await matchDesktopMenu(folder, better ? 'New folder' : 'Copy folder path')
+  await matchDesktopMenu(folder, better ? folderMenuText : chinese ? '复制文件夹路径' : 'Copy folder path')
   await dismiss()
   if (better) {
     const root = explorer.filter({ hasText: 'default-workspace' })
-    await matchDesktopMenu(root, 'New folder')
+    await matchDesktopMenu(root, folderMenuText)
     await dismiss()
     // Simulate Safari failing the native CSS anchor fallback. The portal
     // still exists and the row is selected, but the menu is off-screen.
@@ -143,16 +169,16 @@ try {
       content: 'body > [role="menu"][data-anchor-side]:not([data-context-menu]) { left: calc(100vw + 24px); right: auto; position-try-fallbacks: none; }',
     })
     await root.locator(actionSelector).tap()
-    const createFolder = menu.getByRole('menuitem', { name: 'New folder', exact: true })
+    const createFolder = menu.getByRole('menuitem', { name: folderMenuText, exact: true })
     await createFolder.waitFor()
-    await page.waitForFunction(() => {
-      const item = [...document.querySelectorAll('[role="menuitem"]')].find(node => node.textContent.trim() === 'New folder')
+    await page.waitForFunction(label => {
+      const item = [...document.querySelectorAll('[role="menuitem"]')].find(node => node.textContent.trim() === label)
       if (!item) return false
       const box = item.getBoundingClientRect()
       return item.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
-    }, undefined, { timeout: 4000 })
+    }, folderMenuText, { timeout: 4000 })
     await createFolder.tap()
-    const newFolder = page.getByRole('textbox', { name: 'New folder', exact: true })
+    const newFolder = page.getByRole('textbox', { name: folderMenuText, exact: true })
     await newFolder.waitFor()
     await newFolder.press('Escape')
     await newFolder.waitFor({ state: 'hidden' })
@@ -166,11 +192,11 @@ try {
     assert.notEqual(await foldButton.getAttribute('aria-expanded'), wasExpanded, 'A normal tap still expands the folder')
   }
   assert.equal(await toolbar.locator('[data-dsh-mobile-enhancements]').count(), 0, 'Do not add a toolbar button')
-  await page.getByRole('button', { name: 'New tab', exact: true }).tap()
-  await page.locator('[data-sidebar-right-guide-entry="terminal"]').getByRole('button', { name: /^New terminal/ }).tap()
-  const input = page.getByRole('textbox', { name: 'Terminal input', exact: true })
+  await page.getByRole('button', { name: chinese ? /^(新建标签页|新建标签|新标签页|New tab)$/ : 'New tab', exact: true }).tap()
+  await page.locator('[data-sidebar-right-guide-entry="terminal"]').getByRole('button', { name: chinese ? /^(新建终端|打开终端|New terminal)/ : /^New terminal/ }).tap()
+  const input = page.getByRole('textbox', { name: chinese ? /^(终端输入|Terminal input)$/ : 'Terminal input', exact: true })
   await input.fill("printf 'DSH_MOBILE_OK_%s\\n' '已收到'")
-  await page.getByRole('button', { name: 'Send ↵', exact: true }).tap()
+  await page.getByRole('button', { name: chinese ? /^(发送|Send) ↵$/ : 'Send ↵', exact: true }).tap()
   await page.locator('.xterm-rows').getByText('DSH_MOBILE_OK_已收到', { exact: false }).waitFor({ state: 'attached' })
   if (process.env.DSH_SCREENSHOTS) await page.screenshot({ path: join(process.env.DSH_SCREENSHOTS, 'terminal.png') })
   assert.deepEqual(renderErrors, [], 'Side panel should not enter a render loop')
