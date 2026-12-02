@@ -181,6 +181,25 @@ test('short taps and scrolling are not consumed; accessory controls keep their o
   assert.equal(row.dispatchEvent(new h.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true })), true)
 })
 
+test('a single press on each row menu opens the correct native target without opening the file or changing the toolbar', (t) => {
+  const h = mount(t)
+  const marker = '[data-dsh-mobile-enhancements="file-menu"]'
+  const rows = [...h.document.querySelectorAll('[data-files-entry]')]
+  let opened = 0
+  rows[0].querySelector('button').addEventListener('click', () => opened++)
+  assert.equal(rows.length, 3)
+  for (const row of rows) {
+    const triggers = row.querySelectorAll(marker)
+    assert.equal(triggers.length, 1)
+    triggers[0].click()
+    const { target } = h.history.at(-1)
+    assert.equal(target.value.path, row.getAttribute('data-files-path'))
+    assert.equal(target.kind, row.getAttribute('data-files-entry'))
+  }
+  assert.equal(opened, 0)
+  assert.equal(h.document.querySelector('[data-dockkit-strip] ' + marker), null)
+})
+
 test('terminal uses the native model, preserves IME and locks input when read-only or hidden', (t) => {
   const h = mount(t)
   const f = h.form()

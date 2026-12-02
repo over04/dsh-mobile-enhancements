@@ -105,6 +105,11 @@ try {
     await menu.getByRole('menuitem', { name: expected, exact: true }).waitFor()
     const desktop = await menuLabels()
     await dismiss()
+    const action = entry.locator('[data-dsh-mobile-enhancements="file-menu"]')
+    await action.tap()
+    await menu.getByRole('menuitem', { name: expected, exact: true }).waitFor()
+    assert.deepEqual(await menuLabels(), desktop, 'Tap opens the same menu as right click')
+    await dismiss()
     await sendTouch(label, 'touchstart')
     assert.equal(await label.evaluate(node => node.dispatchEvent(new Event('selectstart', {
       bubbles: true, cancelable: true,
@@ -134,7 +139,7 @@ try {
   await page.locator('.xterm-rows').getByText('DSH_MOBILE_OK_已收到', { exact: false }).waitFor({ state: 'attached' })
   if (process.env.DSH_SCREENSHOTS) await page.screenshot({ path: join(process.env.DSH_SCREENSHOTS, 'terminal.png') })
   assert.deepEqual(renderErrors, [], 'Side panel should not enter a render loop')
-  console.log('PASS: mobile WebKit file and folder long-press menus match right-click; original toolbar and shell input')
+  console.log('PASS: mobile WebKit single-tap file and folder menus match right-click; original toolbar and shell input')
 } finally {
   await browser?.close()
   if (server?.exitCode === null) {

@@ -56,3 +56,7 @@ npm ci
 npx playwright-core install webkit
 DSH_BIN=/path/to/dsh node scripts/webkit-mobile.mjs
 ```
+
+### 文件行点按入口
+
+使用 DSH `0.2.2-rc.5` 的移动 WebKit 页面检查文件和目录行的「⋯」。点按入口与桌面右键打开相同菜单；直接点目录仍能展开，侧栏顶部使用 DSH 原有工具栏。
