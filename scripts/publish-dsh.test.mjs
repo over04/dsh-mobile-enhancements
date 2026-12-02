@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { publish } from './publish-dsh.mjs'
+
+test('publishes missing first-parent snapshots, advances stable and resets preview, and leaves source alone', () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-dist-test-'))
+  const source = join(root, 'source')
+  const remote = join(root, 'remote')
+  mkdirSync(source)
+  mkdirSync(remote)
+  const git = (cwd, ...args) => execFileSync('git', args, {
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim()
+  const write = (path, text) => writeFileSync(join(source, path), text)
+  const commit = message => {
+    git(source, 'add', '-A')
+    git(source, 'commit', '-m', message)
+    return git(source, 'rev-parse', 'HEAD')
+  }
+  function check(row, version, parent) {
+    const tag = 'refs/tags/dsh-dist/v' + version
+    assert.equal(git(remote, 'cat-file', '-t', tag), 'commit')
+    assert.equal(git(remote, 'rev-parse', tag + '^'), parent)
+    assert.equal(JSON.parse(git(remote, 'show', tag + ':package.json')).version, version)
+    const lock = JSON.parse(git(remote, 'show', tag + ':package-lock.json'))
+    assert.equal(lock.version, version)
+    assert.equal(lock.packages[''].version, version)
+    assert.equal(git(remote, 'diff', '--name-only', parent, row.releaseCommit), 'package-lock.json\npackage.json')
+  }
+  try {
+    git(remote, 'init', '--bare')
+    git(source, 'init', '-b', 'main')
+    git(source, 'config', 'user.name', 'Test')
+    git(source, 'config', 'user.email', 'test@example.invalid')
+    git(source, 'remote', 'add', 'origin', remote)
+    write('README.md', '# DSH\n')
+    const boot = commit('workflow setup only')
+    git(source, 'push', 'origin', 'main')
+    git(source, 'checkout', '-b', 'dev')
+    mkdirSync(join(source, 'lib'))
+    write('lib/index.js', 'export default {}\n')
+    write('lib/client.js', '// baseline\n')
+    write('cordis.patch.yml', 'patch: true\n')
+    write('package.json', JSON.stringify({ name: 'dsh-mobile-enhancements', version: '0.1.0' }, null, 2) + '\n')
+    write('package-lock.json', JSON.stringify({ name: 'dsh-mobile-enhancements', version: '0.1.0', packages: { '': { version: '0.1.0' } } }, null, 2) + '\n')
+    const devBase = commit('old dev snapshot')
+    git(source, 'push', 'origin', 'dev')
+    const run = () => publish({ cwd: source, devBase, log() {} })
+    assert.deepEqual(run(), [], 'setup alone must not publish')
+    write('lib/client.js', '// preview first\n')
+    const first = commit('first preview')
+    write('lib/client.js', '// preview second\n')
+    const second = commit('second preview')
+    git(source, 'push', 'origin', 'dev')
+    const previews = run()
+    assert.equal(previews.length, 2)
+    check(previews[0], '0.1.1-dev.1', first)
+    check(previews[1], '0.1.1-dev.2', second)
+    assert.deepEqual(run(), [])
+    assert.equal(git(remote, 'rev-parse', 'refs/heads/main'), boot)
+
+    git(source, 'checkout', 'main')
+    git(source, 'merge', '--no-ff', 'dev', '-m', 'merge feature')
+    const firstStable = git(source, 'rev-parse', 'HEAD')
+    git(source, 'push', 'origin', 'main')
+    const stable = run()
+    assert.equal(stable.length, 1)
+    check(stable[0], '0.1.1', firstStable)
+    write('README.md', '# Documentation only\n')
+    commit('docs only')
+    git(source, 'push', 'origin', 'main')
+    assert.deepEqual(run(), [], 'README only does not consume the next stable version')
+
+    git(source, 'checkout', 'dev')
+    write('lib/client.js', '// next feature\n')
+    const next = commit('preview after stable')
+    git(source, 'push', 'origin', 'dev')
+    const afterStable = run()
+    assert.equal(afterStable.length, 1)
+    check(afterStable[0], '0.1.2-dev.1', next)
+    git(source, 'checkout', 'main')
+    git(source, 'merge', '--no-ff', 'dev', '-m', 'merge next feature')
+    const secondStable = git(source, 'rev-parse', 'HEAD')
+    git(source, 'push', 'origin', 'main')
+    check(run()[0], '0.1.2', secondStable)
+    assert.deepEqual(run(), [])
+    for (const ref of ['refs/heads/main', 'refs/heads/dev']) {
+      assert.equal(JSON.parse(git(remote, 'show', ref + ':package.json')).version, '0.1.0')
+    }
+    assert.equal(git(source, 'status', '--short'), '')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
