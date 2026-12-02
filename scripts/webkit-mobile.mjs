@@ -228,7 +228,7 @@ try {
         const dialog = document.querySelector('dialog[data-terminal-input-dialog]');
         const b = dialog.getBoundingClientRect();
         const y = window.visualViewport.offsetTop;
-        const send = dialog.querySelector('button[type=submit]').getBoundingClientRect();
+        const send = dialog.querySelector('footer button').getBoundingClientRect();
         return b.top >= y && b.bottom <= y + window.visualViewport.height && send.bottom <= b.bottom;
       })
     }
@@ -236,10 +236,28 @@ try {
     assert.match(await input.inputValue(), /\n$/)
     assert.equal(await output('DSH_MOBILE_MULTI_1').count(), 0, 'native Enter only adds a line')
     await input.fill((await input.inputValue()) + "printf '%s\\n' DSH_MOBILE_MULTI_2")
-    await send.tap()
+    await cap(chinese ? '保存' : 'Save').tap()
     await editor.waitFor({ state: 'hidden' })
+    assert.match(await input.inputValue(), /DSH_MOBILE_MULTI_2/)
+    assert.equal(await output('DSH_MOBILE_MULTI_2').count(), 0, 'Save preserves the draft and does not write to the PTY')
+    await send.tap()
     await page.locator('.xterm-rows').getByText('DSH_MOBILE_MULTI_2', { exact: true }).waitFor({ state: 'attached' })
     assert.equal(await input.inputValue(), '')
+    await cap(chinese ? '复制终端屏幕' : 'Copy terminal screen').tap()
+    const copy = shell.locator('[data-terminal-copy-dialog]')
+    const transcript = copy.locator('textarea')
+    assert.equal(await copy.evaluate(el => el.matches(':modal')), true)
+    assert.equal(await transcript.evaluate(node => node.readOnly), true)
+    assert.match(await transcript.inputValue(), /^DSH_MOBILE_MULTI_2$/m)
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+      document.execCommand = () => false
+    })
+    await cap(chinese ? '复制屏幕' : 'Copy screen').tap()
+    assert.equal(await transcript.evaluate(el => el.selectionEnd - el.selectionStart), (await transcript.inputValue()).length)
+    assert.match(await copy.locator('[role="status"]').textContent(), /系统菜单|system selection menu/)
+    await cap(chinese ? '关闭复制窗口' : 'Close copy dialog').tap()
+    await copy.waitFor({ state: 'hidden' })
     assert.equal(await shell.locator('[data-terminal-quick]').evaluate(el => el.scrollWidth - el.clientWidth), 0)
     await input.fill("stty raw -echo; printf 'DSH_KEYS_%s\\n' READY; timeout 12 dd bs=1 count=10 status=none | od -An -tx1; stty sane")
     await send.tap()
