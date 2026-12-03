@@ -10,13 +10,16 @@ const textBlock = 'p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, table'
 const structure = [translation, transcript, processBody, '[data-chat-flow]', '[data-step-process-content]'].join(', ')
 const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
 const gestureGrace = 220
+const guardWindow = 700
 const tolerance = 1
 
 type BlockPosition = { node: Element; text: string | null; y: number; height: number; inset: number; wrapper: number; ordinal: number }
 type Position = { row: Element; rowY: number; block?: BlockPosition }
 type Snapshot = { top: number; width: number; height: number; tail: boolean; position?: Position }
 type Port = { snapshot?: Snapshot; touching: boolean; readingUntil: number; content: Element | null; release(): void }
-type Translation = { ports: Element[]; height?: number }
+type Translation = { ports: Element[]; height?: number; motion?: Animation; style?: string | null }
+const folding = '[data-input-fold], [data-chat-motion="collapse"], [data-chat-motion="reveal"]'
+const reduceMotion = '(prefers-reduced-motion: reduce)'
 
 const readingPort = (node: Element) => {
   const body = node.closest(processBody)
@@ -38,8 +41,13 @@ export function mountTranslationScroll(media: MediaQueryList, mobile: () => bool
   const ports = new Map<Element, Port>()
   const translations = new Map<Element, Translation>()
   const queued = new Set<Element>()
+  const guards = new Set<Element>()
+  const motions = new Set<Element>()
+  const reduce = window.matchMedia(reduceMotion)
   let active = false
   let frame: number | null = null
+  let guardFrame: number | null = null
+  let guardUntil = 0
   const now = () => window.performance.now()
 
   function capture(host: Element, state: Port) {
@@ -167,6 +175,86 @@ export function mountTranslationScroll(media: MediaQueryList, mobile: () => bool
     }
   }
 
+  /**
+   * Ease a translation's own reflow while the reader follows the tail.
+   * DSH follows every height change to stay at the floor, so a translation that lands after a tool
+   * call shrinks the content in one frame and moves the text being read. Pinning the previous height
+   * first restores the floor that frame clamped, and the animation then slides the transcript to the
+   * new one. Tool rows, gestures and growth stay with DSH: growth cannot clamp anything.
+   */
+  function easeTail(host: Element, wrapper: Element, entry: Translation, state: Port) {
+    if (!entry.height || !wrapper.animate || state.touching || state.readingUntil > now() || reduce.matches ||
+      !host.matches(transcript) || !followsTail(host) || wrapper.closest(hidden + ', ' + folding)) {
+      releaseTail(wrapper, entry)
+      return
+    }
+    // A newer commit restarts from the height on screen now, not the one before it.
+    entry.motion?.cancel()
+    entry.style ??= wrapper.getAttribute('style')
+    wrapper.setAttribute('style', (entry.style ? entry.style + ';' : '')
+      + 'height:' + entry.height + 'px;overflow:clip;box-sizing:border-box')
+    // A commit that already laid out may have clamped the followed position; the pinned height
+    // restores the old floor, so put the reader back on it before this frame is painted.
+    const floor = host.scrollHeight - host.clientHeight
+    if (floor - host.scrollTop > tolerance) host.scrollTop = floor
+    const from = entry.height
+    const last = wrapper.lastElementChild
+    const to = last ? last.getBoundingClientRect().bottom - wrapper.getBoundingClientRect().top : from
+    if (to > from - 4) { releaseTail(wrapper, entry); return }
+    const motion = wrapper.animate([{ height: from + 'px' }, { height: to + 'px' }], {
+      duration: Math.min(480, Math.max(200, (from - to) * 1.6)), easing: 'ease-out', fill: 'forwards',
+    })
+    entry.motion = motion
+    motions.add(wrapper)
+    guard(host)
+    motion.onfinish = () => { if (entry.motion === motion) releaseTail(wrapper, entry) }
+  }
+
+  function releaseTail(wrapper: Element, entry: Translation) {
+    motions.delete(wrapper)
+    entry.motion?.cancel()
+    entry.motion = undefined
+    if (entry.style === undefined) return
+    if (entry.style === null) wrapper.removeAttribute('style')
+    else wrapper.setAttribute('style', entry.style)
+    entry.style = undefined
+  }
+
+  function releaseMotions(host?: Element) {
+    for (const wrapper of [...motions]) {
+      const entry = translations.get(wrapper)
+      if (entry && (!host || entry.ports.includes(host))) releaseTail(wrapper, entry)
+    }
+  }
+
+  /**
+   * Hold a followed transcript on the floor while its own content animates. DSH follows the floor
+   * from its resize observation, but a position an earlier commit clamped can leave it a few frames
+   * behind; each frame here writes the exact floor, so the sample that decides follow intent always
+   * sees a tail landing. A gesture or a reader leaving the tail ends the guard.
+   */
+  function guard(host: Element) {
+    guards.add(host)
+    guardUntil = now() + guardWindow
+    if (guardFrame === null) guardFrame = window.requestAnimationFrame(tick)
+  }
+
+  function tick() {
+    guardFrame = null
+    const time = now()
+    if (time > guardUntil) { guards.clear(); return }
+    for (const host of guards) {
+      const state = ports.get(host)
+      if (!state || !host.isConnected || state.touching || state.readingUntil > time || !followsTail(host)) {
+        guards.delete(host)
+        continue
+      }
+      const floor = host.scrollHeight - host.clientHeight
+      if (Math.abs(floor - host.scrollTop) > tolerance) host.scrollTop = floor
+    }
+    if (guards.size) guardFrame = window.requestAnimationFrame(tick)
+  }
+
   function schedule(hosts: Iterable<Element>) {
     for (const host of hosts) if (ports.has(host)) queued.add(host)
     if (!queued.size || frame !== null) return
@@ -202,6 +290,8 @@ export function mountTranslationScroll(media: MediaQueryList, mobile: () => bool
     const state: Port = { content: null, touching: false, readingUntil: 0, release }
     const scroll = () => {
       if (state.readingUntil > now()) state.readingUntil = now() + gestureGrace
+      // A reader who leaves the tail owns the layout change; finish it immediately.
+      if (motions.size && !followsTail(host)) releaseMotions(host)
       schedule([host])
       if (host.matches(transcript)) {
         // Outer scrolling also changes which line of a nested viewport is visible on screen.
@@ -266,7 +356,8 @@ export function mountTranslationScroll(media: MediaQueryList, mobile: () => bool
         resize?.observe(wrapper)
       }
     }
-    for (const wrapper of translations.keys()) if (!wrappers.has(wrapper)) {
+    for (const [wrapper, entry] of translations) if (!wrappers.has(wrapper)) {
+      releaseTail(wrapper, entry)
       resize?.unobserve(wrapper)
       translations.delete(wrapper)
     }
@@ -276,6 +367,7 @@ export function mountTranslationScroll(media: MediaQueryList, mobile: () => bool
     const changed = new Map<Element, boolean>()
     const change = (host: Element, rebuilding: boolean) => changed.set(host, rebuilding || changed.get(host) === true)
     const refresh = new Set<Element>()
+    const reflow = new Set<Element>()
     let scan = false
     for (const record of records) {
       const target = isElement(record.target) ? record.target : record.target.parentElement
@@ -288,6 +380,14 @@ export function mountTranslationScroll(media: MediaQueryList, mobile: () => bool
         continue
       }
       const wrapper = target.closest(translation)
+      if (wrapper) {
+        // A view switch is the reader's own change; its new height is the next baseline.
+        if (record.attributeName === 'data-translation-view') {
+          const entry = translations.get(wrapper)
+          if (entry) { releaseTail(wrapper, entry); entry.height = undefined }
+          reflow.delete(wrapper)
+        } else if (record.type !== 'attributes') reflow.add(wrapper)
+      }
       const rebuilding = !!wrapper && record.type === 'childList' && [...record.removedNodes].some(node =>
         isElement(node) && (node.matches(textBlock) || node.querySelector(textBlock)))
       for (const host of portsFor(target)) {
@@ -312,6 +412,13 @@ export function mountTranslationScroll(media: MediaQueryList, mobile: () => bool
         }
       }
     }
+    // Hold the previous height before this frame's layout can clamp a followed tail.
+    for (const wrapper of reflow) {
+      const entry = translations.get(wrapper)
+      const host = entry?.ports[0]
+      const state = host && ports.get(host)
+      if (entry && host && state) easeTail(host, wrapper, entry, state)
+    }
     // Use the snapshots from before the commit, including when the entire translation wrapper changed.
     settle(changed)
     if (scan) reconcile()
@@ -328,7 +435,12 @@ export function mountTranslationScroll(media: MediaQueryList, mobile: () => bool
     window.visualViewport?.removeEventListener('resize', viewportChange)
     window.visualViewport?.removeEventListener('scroll', viewportChange)
     if (frame !== null) window.cancelAnimationFrame(frame)
+    if (guardFrame !== null) window.cancelAnimationFrame(guardFrame)
     frame = null
+    guardFrame = null
+    guards.clear()
+    guardUntil = 0
+    releaseMotions()
     for (const state of ports.values()) state.release()
     translations.clear()
     active = false

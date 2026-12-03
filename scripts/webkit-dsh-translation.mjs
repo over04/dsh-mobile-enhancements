@@ -1,4 +1,4 @@
-/** Exercise RC.5’s original translation UI with a local, deterministic translation provider. */
+/** Exercise RC.5’s native translation UI and live tool streaming with local fixtures. */
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -49,22 +49,58 @@ await seed.fiber.dispose()
 let release
 const pending = new Promise(r=>{release=r})
 let requests=0
+let modelRequests = 0
+const { promise: toolReady, resolve: sendTool } = Promise.withResolvers()
+const { promise: finalTranslation, resolve: sendFinalTranslation } = Promise.withResolvers()
+const { promise: followingStep, resolve: secondStep } = Promise.withResolvers()
 const translator=createServer(async (req,res)=>{
   const chunks=[]
   for await(const b of req)chunks.push(b)
-  const text = JSON.parse(Buffer.concat(chunks).toString())[0]
+  const body = JSON.parse(Buffer.concat(chunks).toString())
+  if (req.url === '/v1/messages') {
+    const step = ++modelRequests
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    const emit = (type, fields = {}) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n')
+    emit('message_start', { message: { id: 'msg_' + step, type: 'message', role: 'assistant', model: body.model,
+      content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 40, output_tokens: 1 } } })
+    if (step === 1) {
+      emit('content_block_start', { index: 0, content_block: { type: 'thinking', thinking: '' } })
+      emit('content_block_delta', { index: 0, delta: { type: 'thinking_delta', thinking: Array.from({length: 7}, (_, i) =>
+        'Live reasoning fragment ' + (i + 21) + '. ' + 'This paragraph fills the mobile transcript. '.repeat(8)).join('\n\n') } })
+      await toolReady
+      emit('content_block_stop', { index: 0 })
+      emit('content_block_start', { index: 1, content_block: { type: 'tool_use', id: 'toolu_live_1', name: 'read', input: {} } })
+      emit('content_block_delta', { index: 1, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ file_path: join(cwd, 'fixture.txt') }) } })
+      emit('content_block_stop', { index: 1 })
+    } else {
+      await followingStep
+      emit('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
+      emit('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Live answer after the tool.' } })
+      emit('content_block_stop', { index: 0 })
+    }
+    emit('message_delta', { delta: { stop_reason: step === 1 ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 50 } })
+    emit('message_stop')
+    res.end()
+    return
+  }
+  const text = body[0]
   const fragment=text.match(/fragment (\d+)/)?.[1]
   requests++
-  if(requests===1)await pending
-  else await delay(230)
   const n=Number(fragment)
+  if (n === 1) await pending
+  else if (n === 27) await finalTranslation
+  else await delay(230)
   const translated='片段 '+n+'：'+'这是用于测量翻译后段落高度变化的句子。'.repeat(n<=3?20:n%2?3:8)
   res.setHeader('Content-Type','application/json')
   res.end(JSON.stringify([{translations:[{text:translated}]}]))
 })
 translator.listen(0,'127.0.0.1');await once(translator,'listening')
 const patch=join(temp,'patch.yml')
-await writeFile(patch,`- id: workspace-controller
+await writeFile(join(cwd, 'fixture.txt'), 'Local test file for the streaming read tool.\n')
+await writeFile(patch,`- id: llm-deepseek
+  config:
+    baseURL: http://127.0.0.1:${translator.address().port}
+- id: workspace-controller
   config:
     documentsDirectory: ${JSON.stringify(doc)}
 - id: session-persistence-jsonl
@@ -193,8 +229,67 @@ try {
   assert.ok(Math.abs(inOriginal.progress - inTranslation.progress) < 0.02,
     'Reading position within a long paragraph: ' + JSON.stringify({inTranslation, inOriginal}))
   console.log('PASS: 18 native translation updates, original/translated switches and long-paragraph reading; max anchor drift ' + maxDrift + 'px')
+
+  const composer = page.locator('[data-composer-input]')
+  await composer.fill('Run a streaming fixture')
+  await composer.press('Enter')
+  await page.evaluate(() => document.activeElement.blur())
+  const live = page.locator('[data-chat-turn="6"] [data-variant="think"] [data-disclosure-row]').first()
+  await live.waitFor()
+  await live.tap()
+  const liveTranslation = page.locator('[data-chat-turn="6"] [data-cot-translation]')
+  await liveTranslation.first().waitFor()
+  await page.waitForFunction(() => document.querySelector('[data-chat-turn="6"] [data-cot-translation]')?.textContent.includes('片段 26：'))
+  assert.equal(await liveTranslation.first().evaluate(wrapper => !!wrapper.closest('[data-group-expanded-mode]')), true,
+    'The live thought must be expanded in the outer transcript')
+  await liveTranslation.first().evaluate(wrapper => {
+    const host = wrapper.closest('[data-conversation-scroll]')
+    host.scrollTop = host.scrollHeight
+  })
+  await page.waitForSelector('[data-chat-following-tail]', { state: 'attached' })
+  await liveTranslation.first().evaluate(wrapper => {
+    const host = wrapper.closest('[data-conversation-scroll]')
+    const anchor = [...wrapper.querySelectorAll('p')].find(paragraph => paragraph.textContent.startsWith('片段 21'))
+    window.tailSamples = []
+    const sampleTail = () => {
+      window.tailSamples.push({ time: performance.now(), top: host.scrollTop,
+        floor: host.scrollHeight - host.clientHeight, following: !!host.querySelector('[data-chat-following-tail]'),
+        height: wrapper.getBoundingClientRect().height,
+        anchor: anchor?.isConnected ? anchor.getBoundingClientRect().top : null })
+      if (window.tailSamples.length < 600) window.tailFrame = requestAnimationFrame(sampleTail)
+    }
+    window.tailFrame = requestAnimationFrame(sampleTail)
+  })
+  await frames()
+  sendTool()
+  await page.waitForFunction(() => !!document.querySelector('[data-chat-turn="6"][data-chat-flow-kind="tool-call"]'))
+  await frames()
+  sendFinalTranslation()
+  await page.waitForFunction(() => document.querySelector('[data-chat-turn="6"] [data-cot-translation]')?.textContent.includes('片段 27：'))
+  await frames()
+  await frames()
+  const samples = await page.evaluate(() => { cancelAnimationFrame(window.tailFrame); return window.tailSamples })
+  const moves = samples.slice(1).map((sample, index) => ({ step: Math.abs(sample.anchor - samples[index].anchor),
+    gap: sample.time - samples[index].time, height: sample.height }))
+  const fast = moves.filter(move => move.gap > 0 && move.gap <= 60)
+  const perFrame = fast.map(move => move.step / move.gap * 16.7)
+  const moved = moves.filter(move => move.step > 0.5).length
+  const shrink = Math.max(...samples.map(sample => sample.height)) - samples.at(-1).height
+  assert.ok(shrink > 100, 'The final translation must shorten the expanded thought: ' + shrink)
+  assert.ok(samples.every(sample => sample.following && Math.abs(sample.top - sample.floor) <= 1),
+    'The followed transcript must stay at the floor: ' + JSON.stringify(samples.filter(sample =>
+      !sample.following || Math.abs(sample.top - sample.floor) > 1).slice(0, 4)))
+  assert.ok(Math.max(0, ...perFrame) <= 32,
+    'The reading line moved ' + Math.max(0, ...perFrame).toFixed(1) + 'px per frame: '
+    + JSON.stringify(fast.map(move => [Math.round(move.step), Math.round(move.gap)])))
+  assert.ok(moved >= 3, 'The shorter translation must span frames, not one step: ' + JSON.stringify(moves.map(move => Math.round(move.step))))
+  console.log('PASS: live tool call keeps the expanded translation at the tail; ' + moved + ' frames over ' + Math.round(shrink)
+    + 'px, at most ' + Math.max(0, ...perFrame).toFixed(1) + 'px per frame')
 } finally {
   release()
+  sendTool()
+  sendFinalTranslation()
+  secondStep()
   translator.close()
   await browser?.close()
   if(host?.exitCode===null){host.kill(); const c=setTimeout(()=>host.kill('SIGKILL'),2000).unref();await once(host,'exit');clearTimeout(c)}
