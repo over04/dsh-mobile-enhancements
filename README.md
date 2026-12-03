@@ -1,7 +1,5 @@
 # DSH 移动端增强
 
-[![DSH 移动端增强图标](https://raw.githubusercontent.com/over04/dsh-mobile-enhancements/main/docs/icon.svg)](https://github.com/over04/dsh-mobile-enhancements/blob/main/docs/icon.svg)
-
 ## 功能
 
 - **文件操作**：点文件或目录右侧的「⋯」打开对应菜单，保留 DSH 和 Better Sidebar 中已有的文件操作。
@@ -18,4 +16,4 @@
 dsh plugin --profile web add git+https://github.com/over04/dsh-mobile-enhancements.git#dev
 ```
 
-[兼容性报告](https://github.com/over04/dsh-mobile-enhancements/blob/dev/docs/dev/compatibility.md)
+[兼容性报告](https://github.com/over04/dsh-mobile-enhancements/blob/dev/docs/dev/compatibility.md) · [插件图标](https://github.com/over04/dsh-mobile-enhancements/blob/main/docs/icon.svg)
