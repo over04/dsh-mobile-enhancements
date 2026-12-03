@@ -20,8 +20,6 @@
 | **终端组合键** | 快捷键面板提供英文字母、数字、符号、方向键和 F1–F12，支持 Ctrl、Alt、Shift 组合。<br><a href="docs/screenshots/terminal-keys-feature.webp"><img src="docs/screenshots/terminal-keys-feature.webp" alt="终端组合键实拍" width="300"></a> |
 | **终端复制** | 将当前屏幕输出打开为可选文本，可复制所选内容或整个屏幕。<br><a href="docs/screenshots/terminal-copy-feature.webp"><img src="docs/screenshots/terminal-copy-feature.webp" alt="终端复制实拍" width="300"></a> |
 
-<sub>实拍：DSH Web 0.2.2-rc.5 · iPhone 13 WebKit 仿真 · 翻译使用本地测试数据</sub>
-
 ## Git 安装
 
 安装 Web profile 的开发预览：
