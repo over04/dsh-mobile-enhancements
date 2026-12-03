@@ -2,7 +2,7 @@ import { inSidebar, isElement, visible } from './dom.js'
 import { betterFiles, betterRow, entrySelector, isBetterRow, mark, owner, query, rootSelector } from './selectors.js'
 import { css } from './styles.js'
 import { createFileMenus } from './files/menus.js'
-import { mountTranslationScroll } from './translation/scroll.js'
+import { mountConversationScroll } from './conversation-scroll.js'
 import { terminalView } from './host/terminal.js'
 import type { HostContext, Inserted } from './host/contract.js'
 import { attachTerminal } from './terminal/panel.js'
@@ -13,8 +13,7 @@ export function mount(ctx: HostContext) {
   const viewOf = (terminal: HTMLElement) => terminalView(ctx, terminal)
   const media = window.matchMedia(query)
   const mobile = () => media.matches || navigator.maxTouchPoints > 0
-  const touchMedia = window.matchMedia('(any-pointer: coarse)')
-  const stopTranslationScroll = mountTranslationScroll(touchMedia, () => touchMedia.matches || navigator.maxTouchPoints > 0)
+  const stopConversationScroll = mountConversationScroll(window.matchMedia('(any-pointer: coarse)'))
   let frame: number | null = null
   let dead = false
   const style = document.createElement('style')
@@ -88,7 +87,7 @@ export function mount(ctx: HostContext) {
     files.dispose()
     media.removeEventListener('change', schedule)
     if (frame !== null) window.cancelAnimationFrame(frame)
-    stopTranslationScroll()
+    stopConversationScroll()
     for (const entry of inserted.values()) entry.release()
     inserted.clear()
     style.remove()

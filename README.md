@@ -15,7 +15,7 @@
 | 功能 | 说明与实拍 |
 | :--- | :--- |
 | **文件操作** | 点文件或目录右侧的「⋯」打开对应菜单，保留 DSH 和 Better Sidebar 中已有的文件操作。<br><a href="docs/screenshots/files-feature.webp"><img src="docs/screenshots/files-feature.webp" alt="文件操作实拍" width="300"></a> |
-| **思考翻译** | 启用机器翻译后，思考内容切换为译文时保持当前阅读位置；停在底部时，译文变长或变短都平滑过渡，不再跳动。<br><a href="docs/screenshots/translation-feature.webp"><img src="docs/screenshots/translation-feature.webp" alt="思考翻译实拍" width="300"></a> |
+| **会话滚动** | 手机停在底部时跟随最新内容；往上读历史时，尽量保持当前阅读位置。覆盖思考翻译、新工具调用、展开思考和正文流式输出。<br><a href="docs/screenshots/translation-feature.webp"><img src="docs/screenshots/translation-feature.webp" alt="思考翻译实拍" width="300"></a> |
 | **终端输入** | 用手机原生键盘输入中英文和多行文本，可打开大输入框编辑，点「保存」返回终端草稿。<br><a href="docs/screenshots/terminal-editor-feature.webp"><img src="docs/screenshots/terminal-editor-feature.webp" alt="终端输入实拍" width="300"></a> |
 | **终端组合键** | 快捷键面板提供英文字母、数字、符号、方向键和 F1–F12，支持 Ctrl、Alt、Shift 组合。<br><a href="docs/screenshots/terminal-keys-feature.webp"><img src="docs/screenshots/terminal-keys-feature.webp" alt="终端组合键实拍" width="300"></a> |
 | **终端复制** | 将当前屏幕输出打开为可选文本，可复制所选内容或整个屏幕。<br><a href="docs/screenshots/terminal-copy-feature.webp"><img src="docs/screenshots/terminal-copy-feature.webp" alt="终端复制实拍" width="300"></a> |

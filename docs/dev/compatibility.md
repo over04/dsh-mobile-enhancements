@@ -84,19 +84,19 @@ DSH_BIN=/path/to/dsh BETTER_SIDEBAR=dsh-better-sidebar@0.33.0 node scripts/webki
 DSH_WEB_LOCALE=zh-CN BETTER_SIDEBAR=dsh-better-sidebar@0.33.0 DSH_BIN=/path/to/dsh node scripts/webkit-mobile.mjs file:"$PWD"
 ```
 
-### 思考过程机器翻译
+### 移动端会话滚动
 
-DSH 会逐段回填译文，原文与译文的换行不同；WebKit 也可能在 Markdown 短暂重建时把滚动位置压到中间布局的底部。旧实现只处理翻译容器内部的直接更新，并把全局动画标记当成正在滚动的动画，漏掉了持续生成期间的历史译文更新。
+移动端按各自的滚动区域处理：停在会话底部时跟随实际底部，主动往上滚动后保留当前阅读位置。限高的思考区独立定位，展开后进入外部会话的正常布局。翻译、工具调用、工具结果和正文一起改变布局时，使用同一套规则；译文保持自然高度。桌面由 DSH 原生处理。
 
-停在会话底部时还有第二种跳动：工具调用让上一段思考结束，最后一段译文随即到达，思考块一次变矮上百像素；译文比原文长时则一次变高。DSH 会把变矮时的收缩当成读者的滚动而放弃底部跟随，变高时直接把内容顶上去。现在跟随底部时先锁住旧高度，再按每帧不超过 20 px 把高度滑向自然高度，滑动期间每帧把滚动位置写回底部。工具行、手指手势、小于 16 px 的变化、原文与译文切换、限制高度的思考区以及系统「减少动态效果」都不介入。
+布局回归包括同一帧先缩短译文、再插入工具，展开思考与流式增长、工具和正文完成、触摸退出跟随再返回底部、限高思考区、会话切换和卸载。iPhone 13 配置的 WebKit 与 Pixel 7 配置的 Chromium 均通过布局回归。真实 DSH `0.2.2-rc.5` Web 集成回放也在两种配置下通过：18 段译文回填期间，阅读锚点最大偏移为 0 px；展开思考、新工具与延迟译文、工具结果及正文完成后，底部距离均在 1 px 以内。
 
-移动浏览器回归覆盖整个翻译容器的首次挂载和重建、Markdown 节点复用、同一提交内的临时滚动范围收缩、长段落内的阅读位置、异步尺寸变化、触摸和滚动竞争、两个独立滚动区的底部跟随，以及跟随底部时译文变短：单帧位移不超过 24 px，且必须跨帧完成。iPhone 13 配置的 WebKit 和 Pixel 7 配置的 Chromium 均通过布局回归。在 DSH `0.2.2-rc.5` 的 WebKit 集成测试中，本地翻译服务回填 18 段译文，阅读锚点的最大偏移为 0 px。切换到较短的原文时，旧版从长译文的 55% 处跳出该段，修复后保留段内的阅读进度。本地模拟模型流式输出思考并调用一次工具，两段迟到译文先后把思考块缩短和拉长，124 px 的高度变化在 13 帧内完成，单帧最多 17.6 px，全程保持底部跟随。
+复查另覆盖输入栏原位重挂载、开头相同的 Markdown 段落重建、到达滚动边界后继续输出，以及连续 18 帧的内容缩短和工具插入。双引擎逐帧采样均在底部 1 px 内。真实 DSH 集成回放还验证了改变视口高度，以及向上滚动后新正文不抢占阅读位置；点原生「回到底部」后，剩余输出继续贴底。Chromium 使用浏览器触摸手势，移动 WebKit 使用 PageUp 和原生按钮点按。
 
 ```sh
 node scripts/webkit-translation.mjs
-# 可选：安装 Chromium（npx playwright-core install chromium）后以 Android 配置运行同一组用例。
 DSH_TEST_BROWSER=chromium node scripts/webkit-translation.mjs
 DSH_PREFIX=/path/to/dsh/npm-prefix DSH_BIN=/path/to/dsh node scripts/webkit-dsh-translation.mjs
+DSH_PREFIX=/path/to/dsh/npm-prefix DSH_BIN=/path/to/dsh DSH_TEST_BROWSER=chromium node scripts/webkit-dsh-translation.mjs
 ```
 
 ### 终端：多行输入、虚拟键盘与放大

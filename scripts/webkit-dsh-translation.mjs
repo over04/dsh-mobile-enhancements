@@ -1,4 +1,4 @@
-/** Exercise RC.5’s native translation UI and live tool streaming with local fixtures. */
+/** Exercise DSH’s native translation, tool calls and streamed replies against the conversation scrollport. */
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -8,7 +8,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
-import { devices, webkit } from 'playwright-core'
+import { chromium, devices, webkit } from 'playwright-core'
 import assert from 'node:assert/strict'
 if (!process.env.DSH_PREFIX || !process.env.DSH_BIN) throw Error('Set DSH_PREFIX and DSH_BIN for your RC.5 installation')
 const require = createRequire(join(process.env.DSH_PREFIX,'package.json'))
@@ -50,6 +50,8 @@ let release
 const pending = new Promise(r=>{release=r})
 let requests=0
 let modelRequests = 0
+const { promise: thinkingMore, resolve: sendThinkingMore } = Promise.withResolvers()
+const { promise: answerComplete, resolve: finishAnswer } = Promise.withResolvers()
 const { promise: toolReady, resolve: sendTool } = Promise.withResolvers()
 const { promise: shortTranslation, resolve: sendShort } = Promise.withResolvers()
 const { promise: longTranslation, resolve: sendLong } = Promise.withResolvers()
@@ -68,6 +70,9 @@ const translator=createServer(async (req,res)=>{
       emit('content_block_start', { index: 0, content_block: { type: 'thinking', thinking: '' } })
       emit('content_block_delta', { index: 0, delta: { type: 'thinking_delta', thinking: Array.from({length: 7}, (_, i) =>
         'Live reasoning fragment ' + (i + 21) + '. ' + 'This paragraph fills the mobile transcript. '.repeat(8)).join('\n\n') } })
+      await thinkingMore
+      emit('content_block_delta', { index: 0, delta: { type: 'thinking_delta', thinking: '\n\n' + Array.from({length: 6}, () =>
+        'Live thinking continued. ' + 'More text added while the thought is expanded. '.repeat(8)).join('\n\n') } })
       await toolReady
       emit('content_block_stop', { index: 0 })
       emit('content_block_start', { index: 1, content_block: { type: 'tool_use', id: 'toolu_live_1', name: 'read', input: {} } })
@@ -77,6 +82,8 @@ const translator=createServer(async (req,res)=>{
       await followingStep
       emit('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
       emit('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Live answer after the tool.' } })
+      await answerComplete
+      emit('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '\n\n' + ('Answer completed with more text. '.repeat(30)) } })
       emit('content_block_stop', { index: 0 })
     }
     emit('message_delta', { delta: { stop_reason: step === 1 ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 50 } })
@@ -94,7 +101,7 @@ const translator=createServer(async (req,res)=>{
   else await delay(230)
   const translated = n === 27
     ? '片段 27：' + '这一段译文明显比原文长，用来测量思考区变高时底部是否仍然平稳。'.repeat(14)
-    : '片段 '+n+'：'+'这是用于测量翻译后段落高度变化的句子。'.repeat(n<=3?20:3)
+    : fragment ? '片段 '+n+'：'+'这是用于测量翻译后段落高度变化的句子。'.repeat(n<=3?20:3) : text
   res.setHeader('Content-Type','application/json')
   res.end(JSON.stringify([{translations:[{text:translated}]}]))
 })
@@ -143,104 +150,116 @@ try {
     host.stdout.on('data',data);host.stderr.on('data',data)
     host.once('exit',()=>{clearTimeout(timer);reject(Error('boot exited '+out.slice(-1200)))})
   })
-  browser=await webkit.launch(process.env.WEBKIT_EXECUTABLE ? {executablePath:process.env.WEBKIT_EXECUTABLE} : {})
-  const page=await browser.newPage(devices['iPhone 13'])
+  const android = process.env.DSH_TEST_BROWSER === 'chromium'
+  const desktop = process.env.DSH_TEST_DEVICE === 'desktop'
+  browser = await (android ? chromium : webkit).launch(!android && process.env.WEBKIT_EXECUTABLE
+    ? { executablePath: process.env.WEBKIT_EXECUTABLE } : {})
+  const profile = desktop ? { viewport: { width: 1280, height: 820 } } : devices[android ? 'Pixel 7' : 'iPhone 13']
+  const page = await browser.newPage({ ...profile, locale: 'en-US' })
+  const activate = locator => desktop ? locator.click() : locator.tap()
+  const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   page.setDefaultTimeout(12000)
-  page.on('console',x=>{if(x.type()==='error')console.error(x.text().slice(0,240))})
+  page.on('console', x => { if (x.type() === 'error') console.error(x.text().slice(0, 240)) })
+  page.on('pageerror', error => console.error(error.message))
   await page.goto(url)
   const cont=page.getByRole('button',{name:'Continue',exact:true})
   const target=page.getByText(title,{exact:true})
-  await cont.or(target).first().waitFor()
-  if(await cont.isVisible()){await cont.tap();await cont.waitFor({state:'hidden'})}
+  await cont.or(target).first().waitFor().catch(async error => {
+    const content = await page.locator('body').innerText().catch(() => '')
+    throw new Error('DSH did not reach the fixture session: ' + content.slice(0, 350), { cause: error })
+  })
+  if(await cont.isVisible()){await activate(cont);await cont.waitFor({state:'hidden'})}
   if(!await target.isVisible()) {
     const toggle=page.getByRole('button',{name:'Open sidebar',exact:true})
-    if(await toggle.isVisible())await toggle.tap()
+    if(await toggle.isVisible())await activate(toggle)
   }
-  const untitled = page.getByText('Untitled',{exact:true}); await target.or(untitled).first().tap()
+  const untitled = page.getByText('Untitled',{exact:true}); await activate(target.or(untitled).first())
   const answer=page.getByText('ANSWER 2',{exact:true});await answer.waitFor()
   const controls=page.locator('[data-turn-process="2"],[data-chat-turn="2"] [data-process-activity]')
-  for(let i=0;i<await controls.count();i++){const x=controls.nth(i);if(await x.isVisible()&&await x.getAttribute('aria-expanded')==='false')await x.tap()}
+  for(let i=0;i<await controls.count();i++){const x=controls.nth(i);if(await x.isVisible()&&await x.getAttribute('aria-expanded')==='false')await activate(x)}
   const reasoning=page.locator('[data-chat-turn="2"] [data-variant="think"] [data-disclosure-row][aria-expanded="false"]').first()
-  await reasoning.tap()
+  await activate(reasoning)
   const trans=page.locator('[data-cot-translation="true"]')
   await trans.first().waitFor()
   await page.waitForFunction(()=>document.querySelector('[data-cot-translation]')?.textContent.includes('Reasoning fragment 12'))
-  await page.addStyleTag({content:'[data-conversation-scroll], [data-step-process-body] { overflow-anchor: none !important; }'})
-  const state=()=>page.evaluate(()=>{
-    const root=document.querySelector('[data-cot-translation]')
-    const anchor=[...root.querySelectorAll('p')].find(p=>/^(Reasoning fragment 12\.|片段 12：)/.test(p.textContent))
-    const inner=root.closest('[data-step-process-body]')
-    const outer=root.closest('[data-conversation-scroll]')
-    const port=inner&&inner.clientHeight<inner.scrollHeight&&getComputedStyle(inner).overflowY==='auto'?inner:outer
-    const clip=port.getBoundingClientRect()
-    return {anchor:anchor.getBoundingClientRect().top-clip.top, top:port.scrollTop, outer:outer.scrollTop, inner:port===inner}
-  })
-  await page.evaluate(()=>{
-    const root=document.querySelector('[data-cot-translation]')
-    const anchor=[...root.querySelectorAll('p')].find(p=>p.textContent.startsWith('Reasoning fragment 12.'))
-    const inner=root.closest('[data-step-process-body]')
-    const outer=root.closest('[data-conversation-scroll]')
-    const port=inner&&inner.clientHeight<inner.scrollHeight&&getComputedStyle(inner).overflowY==='auto'?inner:outer
-    anchor.scrollIntoView({block:'center'})
-    port.scrollTop += anchor.getBoundingClientRect().top-port.getBoundingClientRect().top-15
-  })
-  const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-  await frames()
-  const before=await state()
-  const verify = async label => {
+  if (!desktop) {
+    await page.addStyleTag({content:'[data-conversation-scroll], [data-step-process-body] { overflow-anchor: none !important; }'})
+    const state=()=>page.evaluate(()=>{
+      const root=document.querySelector('[data-cot-translation]')
+      const anchor=[...root.querySelectorAll('p')].find(p=>/^(Reasoning fragment 12\.|片段 12：)/.test(p.textContent))
+      const inner=root.closest('[data-step-process-body]')
+      const outer=root.closest('[data-conversation-scroll]')
+      const port=inner&&inner.clientHeight<inner.scrollHeight&&getComputedStyle(inner).overflowY==='auto'?inner:outer
+      const clip=port.getBoundingClientRect()
+      return {anchor:anchor.getBoundingClientRect().top-clip.top, top:port.scrollTop, outer:outer.scrollTop, inner:port===inner}
+    })
+    await page.evaluate(()=>{
+      const root=document.querySelector('[data-cot-translation]')
+      const anchor=[...root.querySelectorAll('p')].find(p=>p.textContent.startsWith('Reasoning fragment 12.'))
+      const inner=root.closest('[data-step-process-body]')
+      const outer=root.closest('[data-conversation-scroll]')
+      const port=inner&&inner.clientHeight<inner.scrollHeight&&getComputedStyle(inner).overflowY==='auto'?inner:outer
+      anchor.scrollIntoView({block:'center'})
+      port.scrollTop += anchor.getBoundingClientRect().top-port.getBoundingClientRect().top-15
+    })
     await frames()
-    const after = await state()
-    assert.ok(before.inner && after.inner, 'The reasoning panel must have its own scrollport')
-    assert.ok(Math.abs(before.anchor-after.anchor)<3 && Math.abs(before.outer-after.outer)<3,
-      'Visible reading anchor drift at ' + label + ': ' + JSON.stringify({before,after,requests}))
-    return Math.abs(before.anchor-after.anchor)
-  }
-  let maxDrift = 0
-  release()
-  for (let n=1; n<=18; n++) {
-    await page.waitForFunction(n=>document.querySelector('[data-cot-translation]')?.textContent.includes('片段 '+n+'：'),n)
-    maxDrift = Math.max(maxDrift, await verify('translation ' + n))
-  }
-  const switchView = async view => {
-    // Invoke the genuine toggle without a testing-library scrollIntoView of its offscreen toolbar.
-    await trans.first().locator('button').first().evaluate(button => button.click())
-    await page.waitForFunction(view=>document.querySelector('[data-cot-translation]')?.dataset.translationView===view,view)
-  }
-  for (const view of ['original', 'translated']) {
-    await switchView(view)
-    maxDrift = Math.max(maxDrift, await verify(view))
-  }
-  const longParagraphProgress = async (position = false) => trans.first().evaluate((root, position) => {
-    const paragraph = [...root.querySelectorAll('p')].find(p=>/^(Reasoning fragment 1\.|片段 1：)/.test(p.textContent))
-    const inner = root.closest('[data-step-process-body]')
-    const outer = root.closest('[data-conversation-scroll]')
-    const clip = Math.max(inner.getBoundingClientRect().top, outer.getBoundingClientRect().top, window.visualViewport?.offsetTop ?? 0)
-    if (position) {
-      const {top,height} = paragraph.getBoundingClientRect()
-      inner.scrollTop += top + height * 0.55 - clip
+    const before=await state()
+    const verify = async label => {
+      await frames()
+      const after = await state()
+      assert.ok(before.inner && after.inner, 'The reasoning panel must have its own scrollport')
+      assert.ok(Math.abs(before.anchor-after.anchor)<3 && Math.abs(before.outer-after.outer)<3,
+        'Visible reading anchor drift at ' + label + ': ' + JSON.stringify({before,after,requests}))
+      return Math.abs(before.anchor-after.anchor)
     }
-    const {top,height} = paragraph.getBoundingClientRect()
-    return {progress:(clip-top)/height,height}
-  }, position)
-  await longParagraphProgress(true)
-  await frames()
-  const inTranslation = await longParagraphProgress()
-  await switchView('original')
-  await frames()
-  const inOriginal = await longParagraphProgress()
-  assert.ok(inTranslation.height > inOriginal.height && inTranslation.progress > 0.5 && inTranslation.progress < 0.6,
-    'The fixture must start inside a long translated paragraph')
-  assert.ok(Math.abs(inOriginal.progress - inTranslation.progress) < 0.02,
-    'Reading position within a long paragraph: ' + JSON.stringify({inTranslation, inOriginal}))
-  console.log('PASS: 18 native translation updates, original/translated switches and long-paragraph reading; max anchor drift ' + maxDrift + 'px')
+    let maxDrift = 0
+    release()
+    for (let n=1; n<=18; n++) {
+      await page.waitForFunction(n=>document.querySelector('[data-cot-translation]')?.textContent.includes('片段 '+n+'：'),n)
+      maxDrift = Math.max(maxDrift, await verify('translation ' + n))
+    }
+    const switchView = async view => {
+      // Invoke the genuine toggle without a testing-library scrollIntoView of its offscreen toolbar.
+      await trans.first().locator('button').first().evaluate(button => button.click())
+      await page.waitForFunction(view=>document.querySelector('[data-cot-translation]')?.dataset.translationView===view,view)
+    }
+    for (const view of ['original', 'translated']) {
+      await switchView(view)
+      maxDrift = Math.max(maxDrift, await verify(view))
+    }
+    const longParagraphProgress = async (position = false) => trans.first().evaluate((root, position) => {
+      const paragraph = [...root.querySelectorAll('p')].find(p=>/^(Reasoning fragment 1\.|片段 1：)/.test(p.textContent))
+      const inner = root.closest('[data-step-process-body]')
+      const outer = root.closest('[data-conversation-scroll]')
+      const clip = Math.max(inner.getBoundingClientRect().top, outer.getBoundingClientRect().top, window.visualViewport?.offsetTop ?? 0)
+      if (position) {
+        const {top,height} = paragraph.getBoundingClientRect()
+        inner.scrollTop += top + height * 0.55 - clip
+      }
+      const {top,height} = paragraph.getBoundingClientRect()
+      return {progress:(clip-top)/height,height}
+    }, position)
+    await longParagraphProgress(true)
+    await frames()
+    const inTranslation = await longParagraphProgress()
+    await switchView('original')
+    await frames()
+    const inOriginal = await longParagraphProgress()
+    assert.ok(inTranslation.height > inOriginal.height && inTranslation.progress > 0.5 && inTranslation.progress < 0.6,
+      'The fixture must start inside a long translated paragraph')
+    assert.ok(Math.abs(inOriginal.progress - inTranslation.progress) < 0.02,
+      'Reading position within a long paragraph: ' + JSON.stringify({inTranslation, inOriginal}))
+    console.log('PASS: 18 native translation updates, original/translated switches and long-paragraph reading; max anchor drift ' + maxDrift + 'px')
 
+  } else release()
   const composer = page.locator('[data-composer-input]')
   await composer.fill('Run a streaming fixture')
   await composer.press('Enter')
   await page.evaluate(() => document.activeElement.blur())
   const live = page.locator('[data-chat-turn="6"] [data-variant="think"] [data-disclosure-row]').first()
   await live.waitFor()
-  await live.tap()
+  // Click the real disclosure without Playwright scrolling the row into view first.
+  await live.evaluate(button => button.click())
   const liveTranslation = page.locator('[data-chat-turn="6"] [data-cot-translation]')
   await liveTranslation.first().waitFor()
   await page.waitForFunction(() => document.querySelector('[data-chat-turn="6"] [data-cot-translation]')?.textContent.includes('片段 25：'))
@@ -251,50 +270,93 @@ try {
     host.scrollTop = host.scrollHeight
   })
   await page.waitForSelector('[data-chat-following-tail]', { state: 'attached' })
-  await liveTranslation.first().evaluate(wrapper => {
-    const host = wrapper.closest('[data-conversation-scroll]')
-    const anchor = [...wrapper.querySelectorAll('p')].find(paragraph => paragraph.textContent.startsWith('片段 21'))
-    window.tailSamples = []
-    const sampleTail = () => {
-      window.tailSamples.push({ time: performance.now(), top: host.scrollTop,
-        floor: host.scrollHeight - host.clientHeight, following: !!host.querySelector('[data-chat-following-tail]'),
-        height: wrapper.getBoundingClientRect().height,
-        anchor: anchor?.isConnected ? anchor.getBoundingClientRect().top : null })
-      if (window.tailSamples.length < 600) window.tailFrame = requestAnimationFrame(sampleTail)
+  const scroll = page.locator('[data-conversation-scroll]').filter({ has: page.locator('[data-chat-turn="6"]') }).first()
+  const tail = () => scroll.evaluate(host => ({
+    gap: host.scrollHeight - host.clientHeight - host.scrollTop,
+    following: !!host.querySelector('[data-chat-following-tail]'),
+  }))
+  const atTail = async label => {
+    const samples = []
+    for (let i = 0; i < 4; i++) {
+      await frames()
+      samples.push(await tail())
     }
-    window.tailFrame = requestAnimationFrame(sampleTail)
-  })
-  await frames()
-  sendTool()
-  await page.waitForFunction(() => !!document.querySelector('[data-chat-turn="6"][data-chat-flow-kind="tool-call"]'))
-  await frames()
-  sendShort()
-  await page.waitForFunction(() => document.querySelector('[data-chat-turn="6"] [data-cot-translation]')?.textContent.includes('片段 26：'))
-  await frames()
+    assert.ok(samples.every(s => Math.abs(s.gap) <= 1 && s.following), label + ': ' + JSON.stringify(samples))
+  }
+  const late = n => page.waitForFunction(n => document.querySelector('[data-chat-turn="6"] [data-cot-translation]')
+    ?.textContent.includes('片段 ' + n + '：'), n)
+
+  sendThinkingMore()
+  await page.waitForFunction(() => document.querySelector('[data-chat-turn="6"] [data-cot-translation]')
+    ?.textContent.includes('Live thinking continued.'))
+  await atTail('Expanded thought streaming')
+
+  await Promise.all([
+    page.waitForFunction(() => !!document.querySelector('[data-chat-turn="6"][data-chat-flow-kind="tool-call"]')),
+    (async () => { sendTool(); sendShort(); await late(26) })(),
+  ])
+  await atTail('New tool and delayed shorter translation')
   sendLong()
-  await page.waitForFunction(() => document.querySelector('[data-chat-turn="6"] [data-cot-translation]')?.textContent.includes('片段 27：'))
-  await frames()
-  await frames()
-  const samples = await page.evaluate(() => { cancelAnimationFrame(window.tailFrame); return window.tailSamples })
-  const moves = samples.slice(1).map((sample, index) => ({ step: Math.abs(sample.anchor - samples[index].anchor),
-    gap: sample.time - samples[index].time, height: sample.height }))
-  const fast = moves.filter(move => move.gap > 0 && move.gap <= 60)
-  const perFrame = fast.map(move => move.step / move.gap * 16.7)
-  const moved = moves.filter(move => move.step > 0.5).length
-  const low = Math.min(...samples.map(sample => sample.height))
-  const high = Math.max(...samples.map(sample => sample.height))
-  assert.ok(high - low > 100, 'The late translations must resize the expanded thought: ' + (high - low))
-  assert.ok(samples.every(sample => sample.following && Math.abs(sample.top - sample.floor) <= 1),
-    'The followed transcript must stay at the floor: ' + JSON.stringify(samples.filter(sample =>
-      !sample.following || Math.abs(sample.top - sample.floor) > 1).slice(0, 4)))
-  assert.ok(Math.max(0, ...perFrame) <= 32,
-    'The reading line moved ' + Math.max(0, ...perFrame).toFixed(1) + 'px per frame: '
-    + JSON.stringify(fast.map(move => [Math.round(move.step), Math.round(move.gap)])))
-  assert.ok(moved >= 3, 'Late translations must span frames, not one step: ' + JSON.stringify(moves.map(move => Math.round(move.step))))
-  console.log('PASS: live tool call keeps the expanded translation at the tail; ' + moved + ' frames over '
-    + Math.round(high - low) + 'px of reflow, at most ' + Math.max(0, ...perFrame).toFixed(1) + 'px per frame')
+  await late(27)
+  await atTail('Historical thought grows after the tool')
+
+  if (!desktop) {
+    const viewport = page.viewportSize()
+    await page.setViewportSize({ ...viewport, height: viewport.height - 160 })
+    await atTail('Viewport becomes shorter')
+    await page.setViewportSize(viewport)
+    await atTail('Viewport height restored')
+
+    if (android) {
+      const { x, y, distance } = await scroll.evaluate(el => {
+        const { left, top, width, height } = el.getBoundingClientRect()
+        return { x: Math.round(left + width * 0.5), y: Math.round(top + height * 0.26), distance: Math.round(height * 0.42) }
+      })
+      const session = await page.context().newCDPSession(page)
+      try {
+        await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+        for (let step = 1; step <= 10; step++) {
+          await session.send('Input.dispatchTouchEvent', {
+            type: 'touchMove', touchPoints: [{ x, y: y + Math.round(distance * step / 10) }],
+          })
+          await frames()
+        }
+        await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      } finally { await session.detach() }
+    } else {
+      // The WebKit driver provides taps but does not expose swipe/wheel in mobile mode.
+      await scroll.evaluate(el => { el.tabIndex = -1; el.focus({ preventScroll: true }) })
+      await page.keyboard.press('PageUp')
+    }
+    const back = page.getByRole('button', { name: 'Back to bottom', exact: true })
+    await back.waitFor().catch(async error => {
+      throw new Error('Browser input did not leave the bottom: ' + JSON.stringify(await tail()), { cause: error })
+    })
+    const before = await tail()
+    assert.ok(before.gap >= 120 && !before.following, 'Native scroll must leave the tail: ' + JSON.stringify(before))
+    secondStep()
+    await page.getByText('Live answer after the tool.', { exact: true }).waitFor()
+    await frames()
+    const after = await tail()
+    assert.ok(after.gap >= 120 && !after.following, 'A new reply must not drag the reader to the tail: ' + JSON.stringify(after))
+    await activate(back)
+    await atTail('Native back-to-bottom during streaming')
+    console.log('PASS: viewport resize, ' + (android ? 'native touch swipe' : 'native PageUp scroll') + ', and return to bottom during streaming')
+  } else {
+    secondStep()
+    await page.getByText('Live answer after the tool.', { exact: true }).waitFor()
+    await atTail('Reply starting after the tool result')
+  }
+  finishAnswer()
+  await page.getByText(/^Answer completed with more text/).waitFor()
+  await page.waitForSelector('[data-chat-turn="6"][data-chat-flow-kind="turn-tail"]', { state: 'attached' })
+  await atTail('Reply and turn completed')
+  console.log('PASS: ' + (desktop ? 'desktop ' : 'mobile ') + (android ? 'Chromium' : 'WebKit') +
+    ' — expanded thinking, concurrent tool and translation, tool result, streamed reply and turn completion')
 } finally {
   release()
+  sendThinkingMore()
+  finishAnswer()
   sendTool()
   sendShort()
   sendLong()
