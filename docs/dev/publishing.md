@@ -4,11 +4,10 @@
 
 ```mermaid
 flowchart LR
-    D["推送 dev"] --> W1["publish.yml<br/>channel 取 dev"]
-    M["在 main 手动运行<br/>选择 alpha、rc 或 stable"] --> W2["publish.yml<br/>channel 取输入的通道"]
-    W1 --> X["dist 分支<br/>安装提交与目录"]
-    W2 --> X
-    X --> I["plugin-index 同步<br/>生成两个索引"]
+    A["推送 dev"] --> B["channel 取 dev<br/>生成 dev 构建"]
+    C["手动选 release"] --> D["channel 取输入的通道<br/>发布版本并同步 main"]
+    E["手动选 bump"] --> F["part 取输入的版本位<br/>改写基线版本"]
+    F --> B
 ```
 
 | 项 | 值 |
@@ -16,7 +15,7 @@ flowchart LR
 | 工作流 | `.github/workflows/publish-dsh.yml` |
 | runtime | `lib/index.js`、`lib/client.js`、`cordis.patch.yml`、`package.json`、`package-lock.json` |
 | test | `npm test` |
-| 目录 | `dist/dsh-distributions.json` |
+| 版本位 | `patch`、`minor`、`major` |
 | 索引令牌 | `DSH_INDEX_SYNC_TOKEN`，仅授权 `over04/plugin-index` 的 Actions 读写 |
 
 | 本地命令 | 用途 |
