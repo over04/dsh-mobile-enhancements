@@ -45,6 +45,11 @@
       "version": "0.1.1-dev.9",
       "source": "a591740ebf2b63cb98777543ba9d40b91e5ef886",
       "commit": "92de7e5bafbe255d79cbb8ae9538492d0adcb47a"
+    },
+    {
+      "version": "0.1.1-dev.10",
+      "source": "eff1055e2eec29741db28ed522d428ad3c62a830",
+      "commit": "570d960b60f3d74706821246963fa1a7b4ef6b20"
     }
   ]
 }
