@@ -1,6 +1,6 @@
 {
   "name": "dsh-mobile-enhancements",
-  "version": "0.1.0",
+  "version": "0.1.1-dev.15",
   "description": "手机文件菜单、终端输入和思考翻译滚动优化",
   "type": "module",
   "license": "MIT",
