@@ -16,3 +16,5 @@ npm test
 - `scripts/build.ts`：esbuild 打包两个入口；`tsconfig.build.json` 输出 `lib/types`。`tests/` 与其余 `scripts/` 为回归、兼容性测试和发布工具，不属于插件生产源码。
 
 [兼容性报告](compatibility.md)
+
+发布与索引规则统一记载于 [发布与索引](https://github.com/over04/plugin-index/blob/main/docs/plugin-development/publishing.md)。
