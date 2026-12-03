@@ -10,14 +10,13 @@ const textBlock = 'p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, table'
 const structure = [translation, transcript, processBody, '[data-chat-flow]', '[data-step-process-content]'].join(', ')
 const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
 const gestureGrace = 220
-const guardWindow = 700
 const tolerance = 1
 
 type BlockPosition = { node: Element; text: string | null; y: number; height: number; inset: number; wrapper: number; ordinal: number }
 type Position = { row: Element; rowY: number; block?: BlockPosition }
 type Snapshot = { top: number; width: number; height: number; tail: boolean; position?: Position }
 type Port = { snapshot?: Snapshot; touching: boolean; readingUntil: number; content: Element | null; release(): void }
-type Translation = { ports: Element[]; height?: number; motion?: Animation; style?: string | null }
+type Translation = { ports: Element[]; height?: number; current?: number; style?: string | null }
 const folding = '[data-input-fold], [data-chat-motion="collapse"], [data-chat-motion="reveal"]'
 const reduceMotion = '(prefers-reduced-motion: reduce)'
 
@@ -42,12 +41,11 @@ export function mountTranslationScroll(media: MediaQueryList, mobile: () => bool
   const translations = new Map<Element, Translation>()
   const queued = new Set<Element>()
   const guards = new Set<Element>()
-  const motions = new Set<Element>()
   const reduce = window.matchMedia(reduceMotion)
   let active = false
   let frame: number | null = null
   let guardFrame: number | null = null
-  let guardUntil = 0
+  let easing = 0
   const now = () => window.performance.now()
 
   function capture(host: Element, state: Port) {
@@ -175,84 +173,83 @@ export function mountTranslationScroll(media: MediaQueryList, mobile: () => bool
     }
   }
 
+  const naturalHeight = (wrapper: Element) => {
+    const last = wrapper.lastElementChild
+    return last ? last.getBoundingClientRect().bottom - wrapper.getBoundingClientRect().top : undefined
+  }
+
   /**
-   * Ease a translation's own reflow while the reader follows the tail.
-   * DSH follows every height change to stay at the floor, so a translation that lands after a tool
-   * call shrinks the content in one frame and moves the text being read. Pinning the previous height
-   * first restores the floor that frame clamped, and the animation then slides the transcript to the
-   * new one. Tool rows, gestures and growth stay with DSH: growth cannot clamp anything.
+   * Follow a translation's own reflow while the reader follows the tail, in either direction.
+   * DSH keeps the transcript at the floor by following every height change, so a paragraph that
+   * arrives translated moves the text being read by its whole height difference in one frame. Pinning
+   * the previous height restores the floor that frame clamped, and the guard then slides the pinned
+   * height toward the natural one at a bounded rate, so nothing on screen moves faster than a
+   * finger's flick. Tool rows, gestures, rebuilds and sub-line changes stay with DSH.
    */
   function easeTail(host: Element, wrapper: Element, entry: Translation, state: Port) {
-    if (!entry.height || !wrapper.animate || state.touching || state.readingUntil > now() || reduce.matches ||
-      !host.matches(transcript) || !followsTail(host) || wrapper.closest(hidden + ', ' + folding)) {
-      releaseTail(wrapper, entry)
-      return
+    if (entry.current === undefined) {
+      const from = entry.height
+      const natural = naturalHeight(wrapper)
+      // Only a wrapper that is part of the transcript's own scroll range: a capped reasoning body
+      // scrolls inside itself, where DSH already eases the follow.
+      if (from === undefined || natural === undefined || entry.ports.length !== 1 || !host.matches(transcript) ||
+        Math.abs(natural - from) < 16 || natural < from * 0.25 || !followsTail(host) ||
+        state.touching || state.readingUntil > now() ||
+        reduce.matches || wrapper.closest(hidden + ', ' + folding)) return
+      entry.style ??= wrapper.getAttribute('style')
+      entry.current = from
+      wrapper.setAttribute('style', (entry.style ? entry.style + ';' : '') + 'overflow:clip;height:' + from + 'px')
+      // A commit that already laid out may have clamped the followed position; the pinned height
+      // restores the old floor, so put the reader back on it before this frame is painted.
+      const floor = host.scrollHeight - host.clientHeight
+      if (floor - host.scrollTop > tolerance) host.scrollTop = floor
+      easing++
     }
-    // A newer commit restarts from the height on screen now, not the one before it.
-    entry.motion?.cancel()
-    entry.style ??= wrapper.getAttribute('style')
-    wrapper.setAttribute('style', (entry.style ? entry.style + ';' : '')
-      + 'height:' + entry.height + 'px;overflow:clip;box-sizing:border-box')
-    // A commit that already laid out may have clamped the followed position; the pinned height
-    // restores the old floor, so put the reader back on it before this frame is painted.
-    const floor = host.scrollHeight - host.clientHeight
-    if (floor - host.scrollTop > tolerance) host.scrollTop = floor
-    const from = entry.height
-    const last = wrapper.lastElementChild
-    const to = last ? last.getBoundingClientRect().bottom - wrapper.getBoundingClientRect().top : from
-    if (to > from - 4) { releaseTail(wrapper, entry); return }
-    const motion = wrapper.animate([{ height: from + 'px' }, { height: to + 'px' }], {
-      duration: Math.min(480, Math.max(200, (from - to) * 1.6)), easing: 'ease-out', fill: 'forwards',
-    })
-    entry.motion = motion
-    motions.add(wrapper)
-    guard(host)
-    motion.onfinish = () => { if (entry.motion === motion) releaseTail(wrapper, entry) }
-  }
-
-  function releaseTail(wrapper: Element, entry: Translation) {
-    motions.delete(wrapper)
-    entry.motion?.cancel()
-    entry.motion = undefined
-    if (entry.style === undefined) return
-    if (entry.style === null) wrapper.removeAttribute('style')
-    else wrapper.setAttribute('style', entry.style)
-    entry.style = undefined
-  }
-
-  function releaseMotions(host?: Element) {
-    for (const wrapper of [...motions]) {
-      const entry = translations.get(wrapper)
-      if (entry && (!host || entry.ports.includes(host))) releaseTail(wrapper, entry)
-    }
-  }
-
-  /**
-   * Hold a followed transcript on the floor while its own content animates. DSH follows the floor
-   * from its resize observation, but a position an earlier commit clamped can leave it a few frames
-   * behind; each frame here writes the exact floor, so the sample that decides follow intent always
-   * sees a tail landing. A gesture or a reader leaving the tail ends the guard.
-   */
-  function guard(host: Element) {
     guards.add(host)
-    guardUntil = now() + guardWindow
     if (guardFrame === null) guardFrame = window.requestAnimationFrame(tick)
   }
 
+  function releaseTail(wrapper: Element, entry: Translation) {
+    if (entry.current === undefined) return
+    entry.current = undefined
+    easing--
+    if (entry.style === null) wrapper.removeAttribute('style')
+    else if (entry.style !== undefined) wrapper.setAttribute('style', entry.style)
+    entry.style = undefined
+  }
+
+  function releaseAll(host?: Element) {
+    for (const [wrapper, entry] of translations) {
+      if (entry.current !== undefined && (!host || entry.ports.includes(host))) releaseTail(wrapper, entry)
+    }
+  }
+
+  /**
+   * One frame of every pinned height, then the exact floor of every host that follows it. Writing the
+   * floor keeps DSH's follow sample on a tail landing for the whole slide; a gesture, a reader leaving
+   * the tail or a vanished wrapper ends its own pursuit at once.
+   */
   function tick() {
     guardFrame = null
     const time = now()
-    if (time > guardUntil) { guards.clear(); return }
+    for (const [wrapper, entry] of translations) {
+      if (entry.current === undefined) continue
+      const host = entry.ports[0]
+      const state = host && ports.get(host)
+      const target = state && !state.touching && state.readingUntil <= time && followsTail(host) ? naturalHeight(wrapper) : undefined
+      const delta = target === undefined ? 0 : target - entry.current
+      if (Math.abs(delta) <= 1) { releaseTail(wrapper, entry); continue }
+      entry.current += Math.max(-20, Math.min(20, delta * 0.3))
+      wrapper.setAttribute('style', (entry.style ? entry.style + ';' : '') + 'overflow:clip;height:' + entry.current + 'px')
+    }
     for (const host of guards) {
       const state = ports.get(host)
-      if (!state || !host.isConnected || state.touching || state.readingUntil > time || !followsTail(host)) {
-        guards.delete(host)
-        continue
-      }
+      if (!state || !host.isConnected || !followsTail(host)) { guards.delete(host); continue }
       const floor = host.scrollHeight - host.clientHeight
       if (Math.abs(floor - host.scrollTop) > tolerance) host.scrollTop = floor
     }
-    if (guards.size) guardFrame = window.requestAnimationFrame(tick)
+    if (easing > 0) guardFrame = window.requestAnimationFrame(tick)
+    else guards.clear()
   }
 
   function schedule(hosts: Iterable<Element>) {
@@ -291,7 +288,7 @@ export function mountTranslationScroll(media: MediaQueryList, mobile: () => bool
     const scroll = () => {
       if (state.readingUntil > now()) state.readingUntil = now() + gestureGrace
       // A reader who leaves the tail owns the layout change; finish it immediately.
-      if (motions.size && !followsTail(host)) releaseMotions(host)
+      if (easing > 0 && !followsTail(host)) releaseAll(host)
       schedule([host])
       if (host.matches(transcript)) {
         // Outer scrolling also changes which line of a nested viewport is visible on screen.
@@ -439,8 +436,7 @@ export function mountTranslationScroll(media: MediaQueryList, mobile: () => bool
     frame = null
     guardFrame = null
     guards.clear()
-    guardUntil = 0
-    releaseMotions()
+    releaseAll()
     for (const state of ports.values()) state.release()
     translations.clear()
     active = false

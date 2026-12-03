@@ -51,7 +51,8 @@ const pending = new Promise(r=>{release=r})
 let requests=0
 let modelRequests = 0
 const { promise: toolReady, resolve: sendTool } = Promise.withResolvers()
-const { promise: finalTranslation, resolve: sendFinalTranslation } = Promise.withResolvers()
+const { promise: shortTranslation, resolve: sendShort } = Promise.withResolvers()
+const { promise: longTranslation, resolve: sendLong } = Promise.withResolvers()
 const { promise: followingStep, resolve: secondStep } = Promise.withResolvers()
 const translator=createServer(async (req,res)=>{
   const chunks=[]
@@ -88,9 +89,12 @@ const translator=createServer(async (req,res)=>{
   requests++
   const n=Number(fragment)
   if (n === 1) await pending
-  else if (n === 27) await finalTranslation
+  else if (n === 26) await shortTranslation
+  else if (n === 27) await longTranslation
   else await delay(230)
-  const translated='片段 '+n+'：'+'这是用于测量翻译后段落高度变化的句子。'.repeat(n<=3?20:n%2?3:8)
+  const translated = n === 27
+    ? '片段 27：' + '这一段译文明显比原文长，用来测量思考区变高时底部是否仍然平稳。'.repeat(14)
+    : '片段 '+n+'：'+'这是用于测量翻译后段落高度变化的句子。'.repeat(n<=3?20:3)
   res.setHeader('Content-Type','application/json')
   res.end(JSON.stringify([{translations:[{text:translated}]}]))
 })
@@ -239,7 +243,7 @@ try {
   await live.tap()
   const liveTranslation = page.locator('[data-chat-turn="6"] [data-cot-translation]')
   await liveTranslation.first().waitFor()
-  await page.waitForFunction(() => document.querySelector('[data-chat-turn="6"] [data-cot-translation]')?.textContent.includes('片段 26：'))
+  await page.waitForFunction(() => document.querySelector('[data-chat-turn="6"] [data-cot-translation]')?.textContent.includes('片段 25：'))
   assert.equal(await liveTranslation.first().evaluate(wrapper => !!wrapper.closest('[data-group-expanded-mode]')), true,
     'The live thought must be expanded in the outer transcript')
   await liveTranslation.first().evaluate(wrapper => {
@@ -264,7 +268,10 @@ try {
   sendTool()
   await page.waitForFunction(() => !!document.querySelector('[data-chat-turn="6"][data-chat-flow-kind="tool-call"]'))
   await frames()
-  sendFinalTranslation()
+  sendShort()
+  await page.waitForFunction(() => document.querySelector('[data-chat-turn="6"] [data-cot-translation]')?.textContent.includes('片段 26：'))
+  await frames()
+  sendLong()
   await page.waitForFunction(() => document.querySelector('[data-chat-turn="6"] [data-cot-translation]')?.textContent.includes('片段 27：'))
   await frames()
   await frames()
@@ -274,21 +281,23 @@ try {
   const fast = moves.filter(move => move.gap > 0 && move.gap <= 60)
   const perFrame = fast.map(move => move.step / move.gap * 16.7)
   const moved = moves.filter(move => move.step > 0.5).length
-  const shrink = Math.max(...samples.map(sample => sample.height)) - samples.at(-1).height
-  assert.ok(shrink > 100, 'The final translation must shorten the expanded thought: ' + shrink)
+  const low = Math.min(...samples.map(sample => sample.height))
+  const high = Math.max(...samples.map(sample => sample.height))
+  assert.ok(high - low > 100, 'The late translations must resize the expanded thought: ' + (high - low))
   assert.ok(samples.every(sample => sample.following && Math.abs(sample.top - sample.floor) <= 1),
     'The followed transcript must stay at the floor: ' + JSON.stringify(samples.filter(sample =>
       !sample.following || Math.abs(sample.top - sample.floor) > 1).slice(0, 4)))
   assert.ok(Math.max(0, ...perFrame) <= 32,
     'The reading line moved ' + Math.max(0, ...perFrame).toFixed(1) + 'px per frame: '
     + JSON.stringify(fast.map(move => [Math.round(move.step), Math.round(move.gap)])))
-  assert.ok(moved >= 3, 'The shorter translation must span frames, not one step: ' + JSON.stringify(moves.map(move => Math.round(move.step))))
-  console.log('PASS: live tool call keeps the expanded translation at the tail; ' + moved + ' frames over ' + Math.round(shrink)
-    + 'px, at most ' + Math.max(0, ...perFrame).toFixed(1) + 'px per frame')
+  assert.ok(moved >= 3, 'Late translations must span frames, not one step: ' + JSON.stringify(moves.map(move => Math.round(move.step))))
+  console.log('PASS: live tool call keeps the expanded translation at the tail; ' + moved + ' frames over '
+    + Math.round(high - low) + 'px of reflow, at most ' + Math.max(0, ...perFrame).toFixed(1) + 'px per frame')
 } finally {
   release()
   sendTool()
-  sendFinalTranslation()
+  sendShort()
+  sendLong()
   secondStep()
   translator.close()
   await browser?.close()

@@ -242,38 +242,48 @@ try {
       await frame(page)
       assert.equal(await page.locator('#outer').evaluate(el => el.scrollTop), expected)
     }],
-    ['尾部译文变短时逐帧收拢而不是瞬跳', async page => {
+    ['尾部译文变高或变矮时都逐帧过渡', async page => {
       await page.evaluate(() => {
         const host = document.querySelector('#outer')
         document.querySelector('[data-chat-view]').setAttribute('data-chat-following-tail', '')
         new ResizeObserver(() => { host.scrollTop = host.scrollHeight }).observe(host.firstElementChild)
         host.scrollTop = host.scrollHeight
-        window.__trace = []
-        const loop = () => {
-          // The line above the paragraphs that become shorter: it slides as the block collapses.
-          const line = document.querySelector('#outside-0')
-          window.__trace.push([host.scrollTop, host.scrollHeight - host.clientHeight,
-            line.getBoundingClientRect().top - host.getBoundingClientRect().top])
-          if (window.__trace.length < 120) requestAnimationFrame(loop)
-        }
-        requestAnimationFrame(loop)
       })
       await frame(page)
-      await page.locator('#outside-1').evaluate(p => {
+      const record = async action => {
+        await page.evaluate(() => {
+          const host = document.querySelector('#outer')
+          window.__trace = []
+          const loop = () => {
+            // The line above the paragraphs that change height: it slides as the block reflows.
+            const line = document.querySelector('#outside-0')
+            window.__trace.push([host.scrollTop, host.scrollHeight - host.clientHeight,
+              line.getBoundingClientRect().top - host.getBoundingClientRect().top])
+            if (window.__trace.length < 90) requestAnimationFrame(loop)
+          }
+          requestAnimationFrame(loop)
+        })
+        await action()
+        await page.waitForTimeout(600)
+        return page.evaluate(() => window.__trace)
+      }
+      const check = (trace, label) => {
+        const steps = trace.slice(1).map((sample, index) => Math.abs(sample[2] - trace[index][2]))
+        const last = trace.at(-1)
+        assert.ok(last[1] - last[0] <= 1, label + ' ends at the floor: ' + JSON.stringify(last))
+        assert.ok(Math.max(...steps) <= 25, label + ' moved ' + Math.max(...steps) + 'px in one frame')
+        assert.ok(steps.filter(step => step > 0.5).length >= 3, label + ' must span frames: ' + JSON.stringify(steps))
+        return Math.abs(last[2] - trace[0][2])
+      }
+      const resize = (height, text) => page.locator('#outside-1').evaluate((_, change) => {
         for (const id of ['outside-1', 'outside-2']) {
           const block = document.getElementById(id)
-          block.textContent = '译文更短了'
-          block.style.height = '6px'
+          block.textContent = change.text
+          block.style.height = change.height
         }
-      })
-      await page.waitForTimeout(700)
-      const trace = await page.evaluate(() => window.__trace)
-      const steps = trace.slice(1).map((sample, index) => Math.abs(sample[2] - trace[index][2]))
-      const last = trace.at(-1)
-      assert.ok(last[1] - last[0] <= 1, 'A followed transcript ends at the floor: ' + JSON.stringify(last))
-      assert.ok(Math.max(...steps) <= 24, 'One frame moved the reading line by ' + Math.max(...steps) + 'px')
-      assert.ok(steps.filter(step => step > 0.5).length >= 3, 'A shorter translation must span frames: ' + JSON.stringify(steps))
-      assert.ok(Math.abs(last[2] - trace[0][2]) > 50, 'The fixture must collapse by the shortened paragraphs: ' + JSON.stringify([trace[0], last]))
+      }, { height, text })
+      assert.ok(check(await record(() => resize('6px', '译文更短了')), 'A shorter translation') > 50)
+      assert.ok(check(await record(() => resize('78px', '译文变长了'.repeat(6))), 'A longer translation') > 50)
     }],
     ['手指停在屏幕上时滚动保护不抢控制权', async page => {
       await sample(page, '#outer', '#inner', 25)
