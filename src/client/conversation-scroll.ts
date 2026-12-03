@@ -4,6 +4,7 @@ const conversation = '[data-conversation-scroll]'
 const process = '[data-step-process-body]'
 const flow = '[data-chat-flow]'
 const row = '[data-chat-anchor-key]'
+const hostFollow = '[data-chat-following-tail]'
 const block = 'p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, table'
 const hidden = '[hidden], [aria-hidden="true"]'
 const chatChrome = '[data-composer-seat], [data-chat-turn-spacer]'
@@ -11,6 +12,8 @@ const structure = [conversation, process, flow, chatChrome].join(', ')
 // Native scrollTop is fractional while scrollHeight and clientHeight are rounded.
 const pixel = 1
 const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
+const towardHistory = new Set(['ArrowUp', 'PageUp', 'Home'])
+type Direction = 'up' | 'down' | 'either'
 
 function position(port: HTMLElement) {
   const end = Math.max(0, port.scrollHeight - port.clientHeight)
@@ -94,16 +97,32 @@ export function mountConversationScroll(media: MediaQueryList) {
     private anchor?: Landmark
     private frame = 0
     private inputTimer = 0
+    private direction?: Direction
     private dirty = false
 
     constructor(readonly view: HTMLElement, readonly content: HTMLElement, private chrome: HTMLElement[]) {
       this.last = position(view)
-      // A closed/capped thought has to reach a real bottom before it follows independently.
-      this.pinned = this.atBottom(this.last)
+      // Honor the host's restored tail intent when mounting into an in-flight conversation.
+      // A capped thought only acquires its own follow once it reaches a scrollable bottom.
+      this.pinned = this.atBottom(this.last) || this.hostFollows()
     }
 
     private atBottom({ top, end }: ReturnType<typeof position>) {
       return end - top <= pixel && (end > pixel || !this.view.matches(process))
+    }
+
+    private hostFollows() {
+      const owner = this.content.closest(hostFollow)
+      return !!owner && !this.view.matches(process) && this.view.contains(owner)
+    }
+
+    hostLanded() {
+      // DSH's marker can disappear after a late scroll; only a new tail landing grants follow.
+      // The native button can land during the previous gesture's momentum window.
+      if (!this.hostFollows()) return
+      if ((this.direction === 'up' || this.direction === 'either') && this.movement(position(this.view)) <= pixel) return
+      this.clearInput()
+      this.pinned = true
     }
 
     private owns = (node: Element) => portFor(node) === this
@@ -146,13 +165,20 @@ export function mountConversationScroll(media: MediaQueryList) {
       window.clearTimeout(this.inputTimer)
     }
 
-    // A real pan/wheel/key yields to the reader, including inertial scroll events after touchend.
-    input() {
-      window.clearTimeout(this.inputTimer)
+    // Keep the last input direction through native momentum; it applies only to movement in this port.
+    input(direction: Direction) {
+      this.clearInput()
+      this.direction = direction
       this.inputTimer = window.setTimeout(() => {
-        this.inputTimer = 0
+        this.clearInput()
         this.layout()
       }, 160)
+    }
+
+    private clearInput() {
+      window.clearTimeout(this.inputTimer)
+      this.inputTimer = 0
+      this.direction = undefined
     }
 
     changed() {
@@ -164,44 +190,45 @@ export function mountConversationScroll(media: MediaQueryList) {
       })
     }
 
-    private moved(current: ReturnType<typeof position>) {
-      return Math.abs(current.top - Math.min(this.last.top, current.end)) > pixel
+    private movement(current: ReturnType<typeof position>) {
+      return current.top - Math.min(this.last.top, current.end)
+    }
+
+    private readerMoved(current: ReturnType<typeof position>) {
+      const delta = this.movement(current)
+      return this.direction === 'up' ? delta < -pixel : this.direction === 'down' ? delta > pixel
+        : this.direction === 'either' && Math.abs(delta) > pixel
     }
 
     private acceptMovement(current: ReturnType<typeof position>) {
       this.pinned = this.atBottom(current)
-      if (this.inputTimer) {
-        if (this.pinned) {
-          window.clearTimeout(this.inputTimer)
-          this.inputTimer = 0
-        } else this.input()
-      }
+      if (this.pinned) this.clearInput()
+      else if (this.direction) this.input(this.direction)
       this.sample(current)
     }
 
     private scroll = (event: Event) => {
-      if (event.target !== this.view || !this.view.clientHeight) return
+      if (event.target !== this.view || !this.view.clientHeight || this.view.closest(hidden)) return
       const current = position(this.view)
-      if (this.moved(current) && (this.inputTimer || this.atBottom(current))) {
+      const delta = this.movement(current)
+      const reflow = this.dirty || current.end !== this.last.end
+      if (this.readerMoved(current) || delta > pixel && this.atBottom(current)) {
+        // A pan/keyboard action or a landing from the host's "return to bottom" button.
         this.acceptMovement(current)
-      } else if (this.dirty || current.end !== this.last.end) {
-        // Layout can dispatch scroll before ResizeObserver. Treat it as layout, not a swipe.
+      } else if (this.pinned || reflow) {
+        // A focus or host scroll can arrive after the layout observers have settled. A scroll
+        // event by itself must not cancel an active follow, even if the scroll range is unchanged.
         this.layout()
-      } else if (this.moved(current)) {
-        // Includes native history navigation, restored offsets and the return-to-bottom button.
+      } else if (Math.abs(delta) > pixel && !this.direction) {
         this.acceptMovement(current)
       }
     }
 
     layout() {
-      if (!this.view.isConnected || !this.view.clientHeight || !this.content.isConnected) return
+      if (!this.view.isConnected || !this.view.clientHeight || !this.content.isConnected || this.view.closest(hidden)) return
       const current = position(this.view)
-      if (this.inputTimer) {
-        // A gesture at a scroll boundary (or inside a nested scroller) can leave this port still.
-        // Keep following until there is movement here other than a clamp caused by layout.
-        if (this.moved(current)) { this.acceptMovement(current); return }
-        if (!this.pinned) return
-      }
+      if (this.readerMoved(current)) { this.acceptMovement(current); return }
+      if (this.direction && !this.pinned && !this.dirty && current.end === this.last.end) return
       let target = current.top
       if (this.pinned) target = current.end
       else if (this.anchor) {
@@ -211,7 +238,7 @@ export function mountConversationScroll(media: MediaQueryList) {
           const offset = bounds.top - this.view.getBoundingClientRect().top + this.anchor.progress * bounds.height
           const desired = current.top + offset - this.anchor.offset
           // With an unchanged content coordinate, an off-range move is navigation (not reflow).
-          if (!this.moved(current) || this.dirty || Math.abs(desired - this.last.top) > pixel) target = desired
+          if (Math.abs(this.movement(current)) <= pixel || this.dirty || Math.abs(desired - this.last.top) > pixel) target = desired
         }
       }
       if (Math.abs(current.top - Math.max(0, Math.min(current.end, target))) > pixel) {
@@ -240,12 +267,12 @@ export function mountConversationScroll(media: MediaQueryList) {
       started.push(port)
     }
     for (const view of document.querySelectorAll<HTMLElement>(conversation)) {
-      if (view.closest(hidden)) continue
+      if (view.closest(hidden) && !ports.has(view)) continue
       const content = [...view.querySelectorAll<HTMLElement>(flow)].find(node => !node.closest(process))
       if (!content) continue
       bind(view, content, ...view.querySelectorAll<HTMLElement>(chatChrome))
       for (const body of content.querySelectorAll<HTMLElement>(process)) {
-        if (body.closest('[data-group-expanded-mode], ' + hidden)) continue
+        if (body.closest('[data-group-expanded-mode]') || body.closest(hidden) && !ports.has(body)) continue
         const inner = body.querySelector<HTMLElement>('[data-step-process-content]')
         if (inner) bind(body, inner)
       }
@@ -264,6 +291,7 @@ export function mountConversationScroll(media: MediaQueryList) {
         const node = isElement(target) ? target : target.parentElement
         if (!node) continue
         const inner = portFor(node)
+        if (attributeName === 'data-chat-following-tail' && node.matches(hostFollow)) inner?.hostLanded()
         inner?.changed()
         const outer = node.closest<HTMLElement>(conversation)
         if (outer && inner?.view !== outer) ports.get(outer)?.changed()
@@ -278,40 +306,51 @@ export function mountConversationScroll(media: MediaQueryList) {
       if (scan) reconcile()
     })
     observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true,
-      attributeFilter: ['hidden', 'aria-hidden', 'aria-expanded', 'data-group-expanded-mode'] })
+      attributeFilter: ['hidden', 'aria-hidden', 'aria-expanded', 'data-group-expanded-mode', 'data-chat-following-tail'] })
 
-    function onInput(node: EventTarget | null) {
+    function onInput(node: EventTarget | null, direction: Direction) {
       if (!isElement(node)) return
       const port = portFor(node)
-      port?.input()
+      port?.input(direction)
       // A pan can chain from the capped thought into the enclosing conversation.
       const outer = node.closest<HTMLElement>(conversation)
-      if (outer && outer !== port?.view) ports.get(outer)?.input()
+      if (outer && outer !== port?.view) ports.get(outer)?.input(direction)
     }
     let start: Touch | undefined
     const touchStart = (event: TouchEvent) => { start = event.touches.length === 1 ? event.touches[0] : undefined }
+    const touchEnd = () => { start = undefined }
     const touchMove = (event: TouchEvent) => {
       if (!start || event.touches.length !== 1) return
       const touch = event.touches[0]
-      if (Math.abs(touch.clientY - start.clientY) > Math.max(4, Math.abs(touch.clientX - start.clientX))) onInput(start.target)
+      const dy = touch.clientY - start.clientY
+      if (Math.abs(dy) > Math.max(4, Math.abs(touch.clientX - start.clientX))) {
+        onInput(start.target, dy > 0 ? 'up' : 'down')
+        start = touch
+      }
     }
-    const wheel = (event: WheelEvent) => { if (event.deltaY && !event.ctrlKey) onInput(event.target) }
+    const wheel = (event: WheelEvent) => {
+      if (event.deltaY && !event.ctrlKey) onInput(event.target, event.deltaY < 0 ? 'up' : 'down')
+    }
     const key = (event: KeyboardEvent) => {
       if (scrollKeys.has(event.key) && !event.defaultPrevented && isElement(event.target) &&
-        !event.target.closest('input, textarea, select, button, [contenteditable]')) onInput(event.target)
+        !event.target.closest('input, textarea, select, button, [contenteditable]')) {
+        onInput(event.target, towardHistory.has(event.key) || event.key === ' ' && event.shiftKey ? 'up' : 'down')
+      }
     }
     const navigate = (event: MouseEvent) => {
       // A turn-rail jump may scroll during the same commit as an incoming tool or translation.
-      if (isElement(event.target) && event.target.closest('nav button[data-index]')) onInput(event.target)
+      if (isElement(event.target) && event.target.closest('nav button[data-index]')) onInput(event.target, 'either')
     }
     const listeners = new AbortController()
     const options = { capture: true, passive: true, signal: listeners.signal }
     document.addEventListener('touchstart', touchStart, options)
     document.addEventListener('touchmove', touchMove, options)
+    document.addEventListener('touchend', touchEnd, options)
+    document.addEventListener('touchcancel', touchEnd, options)
     document.addEventListener('wheel', wheel, options)
     document.addEventListener('keydown', key, options)
     document.addEventListener('click', navigate, options)
-    document.addEventListener('beforematch', event => onInput(event.target), options)
+    document.addEventListener('beforematch', event => onInput(event.target, 'either'), options)
     reconcile()
     return () => {
       observer.disconnect()

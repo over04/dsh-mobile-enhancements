@@ -176,9 +176,9 @@ try {
   const untitled = page.getByText('Untitled',{exact:true}); await activate(target.or(untitled).first())
   const answer=page.getByText('ANSWER 2',{exact:true});await answer.waitFor()
   const controls=page.locator('[data-turn-process="2"],[data-chat-turn="2"] [data-process-activity]')
-  for(let i=0;i<await controls.count();i++){const x=controls.nth(i);if(await x.isVisible()&&await x.getAttribute('aria-expanded')==='false')await activate(x)}
+  for(let i=0;i<await controls.count();i++){const x=controls.nth(i);if(await x.isVisible()&&await x.getAttribute('aria-expanded')==='false')await x.evaluate(button => button.click())}
   const reasoning=page.locator('[data-chat-turn="2"] [data-variant="think"] [data-disclosure-row][aria-expanded="false"]').first()
-  await activate(reasoning)
+  await reasoning.evaluate(button => button.click())
   const trans=page.locator('[data-cot-translation="true"]')
   await trans.first().waitFor()
   await page.waitForFunction(()=>document.querySelector('[data-cot-translation]')?.textContent.includes('Reasoning fragment 12'))
@@ -199,6 +199,8 @@ try {
       const inner=root.closest('[data-step-process-body]')
       const outer=root.closest('[data-conversation-scroll]')
       const port=inner&&inner.clientHeight<inner.scrollHeight&&getComputedStyle(inner).overflowY==='auto'?inner:outer
+      // A jump to historical reasoning supplies navigation intent; scrollIntoView alone does not.
+      outer.dispatchEvent(new Event('beforematch', { bubbles: true }))
       anchor.scrollIntoView({block:'center'})
       port.scrollTop += anchor.getBoundingClientRect().top-port.getBoundingClientRect().top-15
     })
@@ -296,6 +298,16 @@ try {
     (async () => { sendTool(); sendShort(); await late(26) })(),
   ])
   await atTail('New tool and delayed shorter translation')
+  if (!desktop) {
+    const displaced = await liveTranslation.first().evaluate(wrapper => {
+      const host = wrapper.closest('[data-conversation-scroll]')
+      // Exercise a real scrollIntoView on the expanded thought after the tool and layout settle.
+      wrapper.scrollIntoView({ block: 'start', behavior: 'instant' })
+      return host.scrollHeight - host.clientHeight - host.scrollTop
+    })
+    assert.ok(displaced >= 100, 'The browser must first displace the transcript: ' + displaced)
+    await atTail('An unsolicited scroll into the expanded thought does not release the tail')
+  }
   sendLong()
   await late(27)
   await atTail('Historical thought grows after the tool')

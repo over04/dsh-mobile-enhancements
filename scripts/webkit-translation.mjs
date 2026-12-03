@@ -57,8 +57,10 @@ const y = (page, port, anchor) => page.locator(port).evaluate((el, selector) =>
 const bottom = (page, port) => page.locator(port).evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)
 const land = async (page, port, anchor = null, offset = 12) => {
   await page.locator(port).evaluate((el, { anchor, offset }) => {
-    el.scrollTop = anchor ? el.scrollTop + document.querySelector(anchor).getBoundingClientRect().top -
+    const target = anchor ? el.scrollTop + document.querySelector(anchor).getBoundingClientRect().top -
       el.getBoundingClientRect().top - offset : el.scrollHeight
+    if (anchor && target !== el.scrollTop) el.dispatchEvent(new WheelEvent('wheel', { deltaY: target - el.scrollTop, bubbles: true }))
+    el.scrollTop = target
   }, { anchor, offset })
   await frames(page)
 }
@@ -134,6 +136,50 @@ const cases = [
       next()
     }))
     assert.ok(gaps.every(gap => Math.abs(gap) <= 1), 'Bottom gap by frame: ' + JSON.stringify(gaps))
+  }],
+  ['原生回底标记恢复时接住同一批新输出', async page => {
+    await land(page, '#outer', '#reader')
+    await page.locator('#outer').evaluate(host => {
+      const layout = host.querySelector('[data-chat-following-tail]')
+      layout.removeAttribute('data-chat-following-tail')
+      host.scrollTop = host.scrollHeight - host.clientHeight - 20
+      host.querySelector('#tip').innerHTML = '<div style="height:160px">Tool completing during return to bottom</div>'
+      layout.setAttribute('data-chat-following-tail', '')
+    })
+    await atTail(page)
+  }],
+  ['底部跟随不被上一轮留下的原生滚动偏移取消', async page => {
+    await land(page, '#outer')
+    await height(page, '#old-text', 62)
+    await atTail(page)
+    // A late native scroll may arrive after the resize and mutation have settled.
+    await page.locator('#outer').evaluate(host => { host.scrollTop -= 235 })
+    await atTail(page)
+    await page.evaluate(() => {
+      document.querySelector('[data-chat-following-tail]').removeAttribute('data-chat-following-tail')
+      document.querySelector('#tip').innerHTML = '<div style="height:190px">New tool result</div>'
+    })
+    await atTail(page)
+  }],
+  ['向下滑时不会把反向布局位移误判成上翻', async page => {
+    await land(page, '#outer')
+    await page.locator('#outer').evaluate(host => {
+      host.dispatchEvent(new WheelEvent('wheel', { deltaY: 45, bubbles: true }))
+      host.scrollTop -= 192
+      document.querySelector('#old-text').style.height = '480px'
+    })
+    await atTail(page)
+  }],
+  ['切回仍在输出的对话保留原来的底部跟随', async page => {
+    await land(page, '#outer')
+    await page.locator('#outer').evaluate(el => {
+      el.querySelector('[data-chat-following-tail]')?.removeAttribute('data-chat-following-tail')
+      el.hidden = true
+    })
+    await frames(page)
+    await height(page, '#old-text', 580)
+    await page.locator('#outer').evaluate(el => { el.hidden = false })
+    await atTail(page)
   }],
   ['同时翻译和输出工具时，历史阅读行不漂移', async page => {
     await land(page, '#outer', '#reader')
@@ -234,6 +280,7 @@ const cases = [
     await land(page, '#outer')
     await page.locator('#flow').evaluate(flow => {
       const view = flow.closest('[data-conversation-scroll]')
+      flow.closest('[data-chat-following-tail]')?.removeAttribute('data-chat-following-tail')
       flow.replaceWith(flow.cloneNode(true))
       view.scrollTop = 0
     })

@@ -92,6 +92,8 @@ DSH_WEB_LOCALE=zh-CN BETTER_SIDEBAR=dsh-better-sidebar@0.33.0 DSH_BIN=/path/to/d
 
 复查另覆盖输入栏原位重挂载、开头相同的 Markdown 段落重建、到达滚动边界后继续输出，以及连续 18 帧的内容缩短和工具插入。双引擎逐帧采样均在底部 1 px 内。真实 DSH 集成回放还验证了改变视口高度，以及向上滚动后新正文不抢占阅读位置；点原生「回到底部」后，剩余输出继续贴底。Chromium 使用浏览器触摸手势，移动 WebKit 使用 PageUp 和原生按钮点按。
 
+回归另让浏览器在新工具出现、译文回填后的稳定布局中执行一次原生 `scrollIntoView`。`0.1.1-dev.15` 在移动 WebKit 中离开底部 1332 px，并显示「回到底部」。现在已经停在底部的会话只响应真实阅读方向或显式历史导航；迟到的浏览器位移不再解除跟随。同一对话暂时隐藏时保留跟随状态，切换到不同对话时重新读取宿主状态。
+
 ```sh
 node scripts/webkit-translation.mjs
 DSH_TEST_BROWSER=chromium node scripts/webkit-translation.mjs
