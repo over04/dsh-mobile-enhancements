@@ -1,7 +1,27 @@
-# 自动分发
+# 发布
 
-- `dev`：插件代码、包清单、依赖锁文件、安装配置或随包资源变化时，自动生成预览版，如 `0.1.1-dev.4`。文档、测试和发布脚本的提交不占预览编号。
-- `main`：合入插件变更时，自动增加稳定版补丁号；如发布 `0.1.1` 后，下一轮预览从 `0.1.2-dev.1` 开始。
-- Actions 管理 `dist` 分支。目录文件 `dsh-distributions.json` 登记每个版本的源码提交和安装提交，插件索引使用完整 SHA 安装。分发提交保留在 `dist` 历史中，源码分支的包版本保持不变。
+版本号规则、两个索引、发布闸门统一在 [DSH 插件索引 · 发布与索引](https://github.com/over04/plugin-index/blob/main/docs/plugin-development/publishing.md)。本仓库只声明通道和运行时文件。
 
-本地验证：`node --test scripts/publish-dsh.test.mjs`。
+```mermaid
+flowchart LR
+    D["push dev"] --> W1["publish.yml<br/>channel: dev"]
+    M["main 手动 dispatch<br/>选 alpha / rc / stable"] --> W2["publish.yml<br/>channel: inputs.channel"]
+    W1 --> X["dist 分支<br/>安装提交 + 目录"]
+    W2 --> X
+    X --> I["plugin-index 同步<br/>两个索引"]
+```
+
+| 项 | 值 |
+| :--- | :--- |
+| 工作流 | `.github/workflows/publish-dsh.yml` |
+| runtime | `lib/index.js`、`lib/client.js`、`cordis.patch.yml`、`package.json`、`package-lock.json` |
+| test | `npm test` |
+| 目录 | `dist/dsh-distributions.json` |
+| 索引令牌 | `DSH_INDEX_SYNC_TOKEN`，只授权 `over04/plugin-index` 的 Actions 读写 |
+
+| 本地命令 | 用途 |
+| :--- | :--- |
+| `npm ci` | 与 CI 一致的依赖 |
+| `npm run build` | 生成 `lib/` |
+| `npm test` | 单元与客户端回归 |
+| `git diff --exit-code -- lib/` | 产物与提交一致；CI 同样检查 |
