@@ -128,12 +128,12 @@ try {
   await page.addStyleTag({content:'[data-conversation-scroll], [data-step-process-body] { overflow-anchor: none !important; }'})
   const state=()=>page.evaluate(()=>{
     const root=document.querySelector('[data-cot-translation]')
-    const anchor=[...root.querySelectorAll('p')].find(p=>p.textContent.startsWith('Reasoning fragment 12.'))
+    const anchor=[...root.querySelectorAll('p')].find(p=>/^(Reasoning fragment 12\.|片段 12：)/.test(p.textContent))
     const inner=root.closest('[data-step-process-body]')
     const outer=root.closest('[data-conversation-scroll]')
     const port=inner&&inner.clientHeight<inner.scrollHeight&&getComputedStyle(inner).overflowY==='auto'?inner:outer
     const clip=port.getBoundingClientRect()
-    return {anchor:anchor.getBoundingClientRect().top-clip.top, top:port.scrollTop, inner:port===inner}
+    return {anchor:anchor.getBoundingClientRect().top-clip.top, top:port.scrollTop, outer:outer.scrollTop, inner:port===inner}
   })
   await page.evaluate(()=>{
     const root=document.querySelector('[data-cot-translation]')
@@ -144,15 +144,55 @@ try {
     anchor.scrollIntoView({block:'center'})
     port.scrollTop += anchor.getBoundingClientRect().top-port.getBoundingClientRect().top-15
   })
-  await delay(320)
+  const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await frames()
   const before=await state()
+  const verify = async label => {
+    await frames()
+    const after = await state()
+    assert.ok(before.inner && after.inner, 'The reasoning panel must have its own scrollport')
+    assert.ok(Math.abs(before.anchor-after.anchor)<3 && Math.abs(before.outer-after.outer)<3,
+      'Visible reading anchor drift at ' + label + ': ' + JSON.stringify({before,after,requests}))
+    return Math.abs(before.anchor-after.anchor)
+  }
+  let maxDrift = 0
   release()
-  await page.waitForFunction(()=>document.querySelector('[data-cot-translation]')?.textContent.includes('片段 3：'))
-  await delay(80)
-  const after=await state()
-  assert.ok(before.inner && after.inner, 'The reasoning panel must have its own scrollport')
-  assert.ok(Math.abs(before.anchor-after.anchor)<3, 'Visible reading anchor drift: ' + JSON.stringify({before,after,requests}))
-  console.log('PASS: anchor stayed at ' + before.anchor + 'px through three translations in the actual DSH reasoning panel')
+  for (let n=1; n<=18; n++) {
+    await page.waitForFunction(n=>document.querySelector('[data-cot-translation]')?.textContent.includes('片段 '+n+'：'),n)
+    maxDrift = Math.max(maxDrift, await verify('translation ' + n))
+  }
+  const switchView = async view => {
+    // Invoke the genuine toggle without a testing-library scrollIntoView of its offscreen toolbar.
+    await trans.first().locator('button').first().evaluate(button => button.click())
+    await page.waitForFunction(view=>document.querySelector('[data-cot-translation]')?.dataset.translationView===view,view)
+  }
+  for (const view of ['original', 'translated']) {
+    await switchView(view)
+    maxDrift = Math.max(maxDrift, await verify(view))
+  }
+  const longParagraphProgress = async (position = false) => trans.first().evaluate((root, position) => {
+    const paragraph = [...root.querySelectorAll('p')].find(p=>/^(Reasoning fragment 1\.|片段 1：)/.test(p.textContent))
+    const inner = root.closest('[data-step-process-body]')
+    const outer = root.closest('[data-conversation-scroll]')
+    const clip = Math.max(inner.getBoundingClientRect().top, outer.getBoundingClientRect().top, window.visualViewport?.offsetTop ?? 0)
+    if (position) {
+      const {top,height} = paragraph.getBoundingClientRect()
+      inner.scrollTop += top + height * 0.55 - clip
+    }
+    const {top,height} = paragraph.getBoundingClientRect()
+    return {progress:(clip-top)/height,height}
+  }, position)
+  await longParagraphProgress(true)
+  await frames()
+  const inTranslation = await longParagraphProgress()
+  await switchView('original')
+  await frames()
+  const inOriginal = await longParagraphProgress()
+  assert.ok(inTranslation.height > inOriginal.height && inTranslation.progress > 0.5 && inTranslation.progress < 0.6,
+    'The fixture must start inside a long translated paragraph')
+  assert.ok(Math.abs(inOriginal.progress - inTranslation.progress) < 0.02,
+    'Reading position within a long paragraph: ' + JSON.stringify({inTranslation, inOriginal}))
+  console.log('PASS: 18 native translation updates, original/translated switches and long-paragraph reading; max anchor drift ' + maxDrift + 'px')
 } finally {
   release()
   translator.close()

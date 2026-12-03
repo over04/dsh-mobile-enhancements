@@ -1,11 +1,12 @@
 /** Browser geometry regression for DSH's translation and transcript DOM contracts. */
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { devices, webkit } from 'playwright-core'
+import { chromium, devices, webkit } from 'playwright-core'
 
 const client = await readFile(process.env.DSH_TEST_CLIENT ??
   new URL('../lib/client.js', import.meta.url), 'utf8')
-const browser = await webkit.launch(process.env.WEBKIT_EXECUTABLE
+const android = process.env.DSH_TEST_BROWSER === 'chromium'
+const browser = await (android ? chromium : webkit).launch(!android && process.env.WEBKIT_EXECUTABLE
   ? { executablePath: process.env.WEBKIT_EXECUTABLE } : {})
 const frame = page => page.evaluate(() => new Promise(resolve =>
   requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
@@ -35,7 +36,7 @@ const html = `<!doctype html><meta name="viewport" content="width=device-width,i
 </div>`
 
 async function setup(touch) {
-  const page = await browser.newPage(touch ? devices['iPhone 13'] : {viewport:{width:390,height:800}})
+  const page = await browser.newPage(touch ? devices[android ? 'Pixel 7' : 'iPhone 13'] : {viewport:{width:390,height:800}})
   await page.setContent(html)
   await page.evaluate(() => {
     window.__ModuleLoader__ = { load(record) {
@@ -119,11 +120,163 @@ try {
     'Native tail-follow should stay in charge')
   await mobile.close()
 
+  const cases = [
+    ['持续生成时仍固定历史阅读位置', async page => {
+      await sample(page, '#outer', '#reader')
+      const before = await y(page, '#outer', '#reader')
+      await page.evaluate(() => {
+        document.querySelector('[data-chat-view]').setAttribute('data-chat-motion', '')
+        const p = document.querySelector('#outside-0')
+        p.textContent = '模型仍在输出，此时旧译文回来'
+        p.style.height = '165px'
+      })
+      await frame(page)
+      assert.ok(delta(await y(page, '#outer', '#reader'), before) <= 1)
+    }],
+    ['整个翻译容器替换时仍固定同一段', async page => {
+      await sample(page, '#outer', '#inner', 25)
+      await sample(page, '#inner', '#inside-12', 10)
+      const before = await y(page, '#inner', '#inside-12')
+      await page.locator('#inner [data-cot-translation]').evaluate(wrapper => {
+        const next = wrapper.cloneNode(true)
+        next.querySelector('#inside-0').style.height = '175px'
+        wrapper.replaceWith(next)
+      })
+      await frame(page)
+      assert.ok(delta(await y(page, '#inner', '#inside-12'), before) <= 1)
+    }],
+    ['同一次 Markdown 提交中短暂清空不会把读者夹回顶部', async page => {
+      await sample(page, '#outer', '#inner', 25)
+      await sample(page, '#inner', '#inside-12', 10)
+      const before = await y(page, '#inner', '#inside-12')
+      const clamped = await page.locator('#inner [data-text]').evaluate(container => {
+        const host = container.closest('[data-step-process-body]')
+        const before = host.scrollTop
+        const next = container.cloneNode(true)
+        next.querySelector('#inside-0').style.height = '175px'
+        container.replaceChildren()
+        const during = host.scrollTop
+        container.replaceWith(next)
+        return during < before
+      })
+      if (!android) assert.ok(clamped, 'WebKit must observe the intermediate scroll range in this fixture')
+      await frame(page)
+      assert.ok(delta(await y(page, '#inner', '#inside-12'), before) <= 1)
+    }],
+    ['前面新增 Markdown 段落时按未改变的文字定位', async page => {
+      await sample(page, '#outer', '#inner', 25)
+      await sample(page, '#inner', '#inside-12', 10)
+      const before = await y(page, '#inner', '#inside-12')
+      await page.locator('#inner [data-text]').evaluate(container => {
+        // Model a Markdown renderer that reuses nodes by index, not by source text.
+        const blocks = Array.from(container.children)
+        container.append(blocks.at(-1).cloneNode(true))
+        for (let i = blocks.length - 1; i > 2; i--) {
+          container.children[i + 1].textContent = blocks[i].textContent
+          container.children[i + 1].id = blocks[i].id
+        }
+        container.children[3].textContent = '翻译在前面多出一段'
+        container.children[3].id = 'new-paragraph'
+      })
+      await frame(page)
+      assert.ok(delta(await y(page, '#inner', '#inside-12'), before) <= 1)
+    }],
+    ['首次挂载翻译容器时固定历史阅读位置', async page => {
+      const removed = await page.locator('#outside-0').evaluate(p => {
+        const wrapper = p.closest('[data-cot-translation]')
+        const html = wrapper.outerHTML
+        wrapper.remove()
+        return html
+      })
+      await sample(page, '#outer', '#reader', -100)
+      const before = await y(page, '#outer', '#reader')
+      await page.locator('[data-chat-anchor-key="translated-history"]').evaluate((row, html) => {
+        row.innerHTML = html
+      }, removed)
+      await frame(page)
+      assert.ok(delta(await y(page, '#outer', '#reader'), before) <= 1)
+    }],
+    ['切换原文时保留长段落内的大致位置', async page => {
+      await page.locator('#inside-12').evaluate(p => { p.style.height = '480px' })
+      await sample(page, '#outer', '#inner', 25)
+      await sample(page, '#inner', '#inside-12', -240)
+      await page.locator('#inner [data-cot-translation]').evaluate(wrapper => {
+        wrapper.dataset.translationView = 'original'
+        const p = wrapper.querySelector('#inside-12')
+        p.textContent = '切换后整段长度只有一半'
+        p.style.height = '240px'
+      })
+      await frame(page)
+      assert.ok(delta(await y(page, '#inner', '#inside-12'), -120) <= 1)
+    }],
+    ['译文延迟撑高时仍固定阅读位置', async page => {
+      await sample(page, '#outer', '#reader')
+      const before = await y(page, '#outer', '#reader')
+      await page.locator('#outside-0').evaluate(p => { p.textContent = 'Markdown 中的图片稍后加载' })
+      await frame(page)
+      await page.locator('#outside-0').evaluate(p => { p.style.height = '140px' })
+      await frame(page)
+      assert.ok(delta(await y(page, '#outer', '#reader'), before) <= 1)
+    }],
+    ['浏览器原生滚动锚定不会重复补偿', async page => {
+      await page.locator('#outer').evaluate(el => { el.style.overflowAnchor = 'auto' })
+      await sample(page, '#outer', '#reader')
+      const before = await y(page, '#outer', '#reader')
+      await page.locator('#outside-2').evaluate(p => {
+        p.textContent = '浏览器开启原生锚定时的新译文'
+        p.style.height = '118px'
+      })
+      await frame(page)
+      assert.ok(delta(await y(page, '#outer', '#reader'), before) <= 1)
+    }],
+    ['同一帧手动滚动后译文不拉回旧位置', async page => {
+      await sample(page, '#outer', '#reader')
+      const expected = await page.locator('#outer').evaluate(host => {
+        host.scrollTop += 190
+        const top = host.scrollTop
+        const p = host.querySelector('#outside-0')
+        p.textContent = '滚动以后才收到旧译文'
+        p.style.height = '165px'
+        return top
+      })
+      await frame(page)
+      assert.equal(await page.locator('#outer').evaluate(el => el.scrollTop), expected)
+    }],
+    ['手指停在屏幕上时滚动保护不抢控制权', async page => {
+      await sample(page, '#outer', '#inner', 25)
+      await sample(page, '#inner', '#inside-12', 10)
+      await page.locator('#inside-12').dispatchEvent('touchstart', { bubbles: true })
+      const top = await page.locator('#inner').evaluate(el => el.scrollTop)
+      await page.locator('#inside-2').evaluate(p => {
+        p.textContent = '手指仍在屏幕上'
+        p.style.height = '140px'
+      })
+      await frame(page)
+      assert.equal(await page.locator('#inner').evaluate(el => el.scrollTop), top)
+      await page.locator('#inside-12').dispatchEvent('touchend', { bubbles: true })
+      const before = await y(page, '#inner', '#inside-12')
+      await page.locator('#inside-2').evaluate(p => {
+        p.textContent = '手指放开后的新译文'
+        p.style.height = '55px'
+      })
+      await frame(page)
+      assert.ok(delta(await y(page, '#inner', '#inside-12'), before) <= 1)
+    }],
+  ]
+  const failures = []
+  for (const [name, run] of cases) {
+    const page = await setup(true)
+    try { await run(page) }
+    catch (error) { failures.push(Error(name + ': ' + error.message, {cause: error})) }
+    finally { await page.close() }
+  }
+  if (failures.length) throw new AggregateError(failures, '移动端翻译回归失败')
+
   const desktop = await setup(false)
   await sample(desktop, '#outer', '#reader')
   const desktopTop = await desktop.locator('#outer').evaluate(el => el.scrollTop)
   await desktop.locator('#outside-0').evaluate(p => { p.textContent = '桌面测试'; p.style.height = '140px' })
   await frame(desktop)
   assert.equal(await desktop.locator('#outer').evaluate(el => el.scrollTop), desktopTop, 'A narrow desktop window is not a touch device')
-  console.log('PASS: mobile translation geometry; outer anchoring, nested reasoning, replacement, gesture, tail and narrow desktop')
+  console.log('PASS: mobile translation geometry; outer and nested reading, streaming, remounts, Markdown, gestures, tail and narrow desktop')
 } finally { await browser.close() }

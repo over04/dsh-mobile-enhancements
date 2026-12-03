@@ -86,10 +86,14 @@ DSH_WEB_LOCALE=zh-CN BETTER_SIDEBAR=dsh-better-sidebar@0.33.0 DSH_BIN=/path/to/d
 
 ### 思考过程机器翻译
 
-移动 WebKit 几何回归覆盖逐段替换、长短译文交替、Markdown 节点重建，以及外层会话和内层思考正文两个滚动区。旧版在连续译文替换时出现阅读位置偏移；增强后旧消息位置保持，触摸滚动、原生底部跟随及窄窗桌面行为不变。另用 DSH `0.2.2-rc.5` 的原生翻译插件和本地模拟翻译服务测试：前三段译文增高时，内层正在读的段落在视口中的坐标保持不变。
+DSH 会逐段回填译文，原文与译文的换行不同；WebKit 也可能在 Markdown 短暂重建时把滚动位置压到中间布局的底部。旧实现只处理翻译容器内部的直接更新，并把全局动画标记当成正在滚动的动画，漏掉了持续生成期间的历史译文更新。
+
+移动浏览器回归覆盖整个翻译容器的首次挂载和重建、Markdown 节点复用、同一提交内的临时滚动范围收缩、长段落内的阅读位置、异步尺寸变化、触摸和滚动竞争，以及两个独立滚动区的底部跟随。iPhone 13 配置的 WebKit 和 Pixel 7 配置的 Chromium 均通过布局回归。在 DSH `0.2.2-rc.5` 的 WebKit 集成测试中，本地翻译服务回填 18 段译文，阅读锚点的最大偏移为 0 px。切换到较短的原文时，旧版从长译文的 55% 处跳出该段，修复后保留段内的阅读进度。
 
 ```sh
 node scripts/webkit-translation.mjs
+# 可选：安装 Chromium（npx playwright-core install chromium）后以 Android 配置运行同一组用例。
+DSH_TEST_BROWSER=chromium node scripts/webkit-translation.mjs
 DSH_PREFIX=/path/to/dsh/npm-prefix DSH_BIN=/path/to/dsh node scripts/webkit-dsh-translation.mjs
 ```
 

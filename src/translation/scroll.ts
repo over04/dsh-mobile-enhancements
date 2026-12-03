@@ -1,183 +1,336 @@
 import { isElement } from '../dom.js'
 
-type Position = { block: Element; y: number; row: Element; rowY: number; wrapper?: Element | null; ordinal?: number }
-type HostState = { position: Position | null; nestedTail: boolean; readingUntil: number; release(): void }
+const translation = '[data-cot-translation="true"]'
+const transcript = '[data-conversation-scroll]'
+const processBody = '[data-step-process-body]'
+const expanded = '[data-group-expanded-mode]'
+const hidden = '[hidden], [aria-hidden="true"]'
+const anchor = '[data-chat-anchor-key]'
+const textBlock = 'p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, table'
+const structure = [translation, transcript, processBody, '[data-chat-flow]', '[data-step-process-content]'].join(', ')
+const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
+const gestureGrace = 220
+const tolerance = 1
 
-// Translations commit one paragraph at a time, above two independent DSH
-// scrollports. Anchor the reader to what is visible before the replacement.
+type BlockPosition = { node: Element; text: string | null; y: number; height: number; inset: number; wrapper: number; ordinal: number }
+type Position = { row: Element; rowY: number; block?: BlockPosition }
+type Snapshot = { top: number; width: number; height: number; tail: boolean; position?: Position }
+type Port = { snapshot?: Snapshot; touching: boolean; readingUntil: number; content: Element | null; release(): void }
+type Translation = { ports: Element[]; height?: number }
+
+const readingPort = (node: Element) => {
+  const body = node.closest(processBody)
+  return body && !body.closest(expanded) ? body : node.closest(transcript)
+}
+const portsFor = (node: Element) => {
+  const outer = node.closest(transcript)
+  const inner = readingPort(node)
+  return outer && inner && inner !== outer ? [outer, inner] : inner ? [inner] : []
+}
+const usable = (node: Element | null | undefined, host: Element): node is Element =>
+  !!node?.isConnected && host.contains(node) && !node.closest(hidden) && readingPort(node) === host
+const followsTail = (host: Element) => host.matches(transcript) &&
+  (host.hasAttribute('data-chat-following-tail') || [...host.querySelectorAll('[data-chat-following-tail]')]
+    .some(node => node.closest(transcript) === host && !node.closest(hidden)))
+
+/** Anchor only translation reflows, measuring the conversation and capped reasoning view separately. */
 export function mountTranslationScroll(media: MediaQueryList, mobile: () => boolean) {
-  const translation = '[data-cot-translation="true"]'
-  const transcript = '[data-conversation-scroll]'
-  const processBody = '[data-step-process-body]'
-  const textBlock = 'p, li, pre, blockquote, h1, h2, h3, h4, table'
-  const anchor = '[data-chat-anchor-key]'
-  const hosts = new Map<Element, HostState>()
+  const ports = new Map<Element, Port>()
+  const translations = new Map<Element, Translation>()
+  const queued = new Set<Element>()
   let active = false
-  let paint: number | null = null
+  let frame: number | null = null
   const now = () => window.performance.now()
-  const readingPort = (el: Element) => {
-    const body = el.closest(processBody)
-    return body && !body.closest('[data-group-expanded-mode]') ? body : el.closest(transcript)
-  }
-  const ports = (el: Element) => {
-    const outer = el.closest(transcript)
-    const inner = readingPort(el)
-    return outer && inner && inner !== outer ? [outer, inner] : inner ? [inner] : []
-  }
-  const relativeTop = (node: Element, host: Element) => node.getBoundingClientRect().top - host.getBoundingClientRect().top
-  const usable = (node: Element | null | undefined, host: Element): node is Element => !!node?.isConnected && host.contains(node) && !node.closest('[hidden], [aria-hidden="true"]')
-  const eventTypes = ['scroll', 'touchmove', 'wheel', 'keydown']
-  const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
-  const followsTail = (host: Element) => host.matches(transcript) && [...host.querySelectorAll('[data-chat-following-tail]')]
-    .some(node => node.closest(transcript) === host)
 
-  function sample(host: Element, state: HostState) {
+  function capture(host: Element, state: Port) {
+    state.snapshot = undefined
+    if (!host.isConnected || host.closest(hidden)) return
     const rect = host.getBoundingClientRect()
-    state.position = null
-    state.nestedTail = false
-    if (rect.width <= 0 || host.clientHeight <= 0) return
-    const floor = host.scrollHeight - host.clientHeight
-    // The outer transcript already follows its tail instantly. For a
-    // previously pinned process body, land once before its own resize
-    // observer starts another smooth scroll for this translated chunk.
-    state.nestedTail = host.matches(processBody) && floor > 4 && Math.abs(floor - host.scrollTop) <= 2
-    if (host.scrollTop <= 1 || floor - host.scrollTop <= 2 || followsTail(host)) return
+    const { scrollTop: top, clientWidth: width, clientHeight: height } = host
     const outer = host.matches(processBody) ? host.closest(transcript)?.getBoundingClientRect() : null
-    const screen = window.visualViewport
-    const start = Math.max(rect.top, outer?.top ?? 0, screen?.offsetTop ?? 0)
-    const end = Math.min(rect.bottom, outer?.bottom ?? window.innerHeight,
-      (screen?.offsetTop ?? 0) + (screen?.height ?? window.innerHeight))
-    const remember = (block: Element, row: Element) => {
-      const wrapper = block.closest(translation)
-      state.position = {
-        block, y: relativeTop(block, host), row, rowY: relativeTop(row, host),
-        // Markdown can replace the DOM element for a translated paragraph.
-        wrapper, ordinal: wrapper ? [...wrapper.querySelectorAll(textBlock)].indexOf(block) : -1,
-      }
-    }
-    for (const offset of [20, 48, 80]) {
-      const y = start + offset
-      if (y >= end) break
-      let hitRow: Element | null | undefined
-      for (const fraction of [0.5, 0.27, 0.73]) {
-        const hit = document.elementFromPoint?.(rect.left + rect.width * fraction, y)
-        if (!hit || !host.contains(hit) || readingPort(hit) !== host) continue
-        const row = hit.closest(anchor)
-        if (!usable(row, host)) continue
-        const text = hit.closest(textBlock)
-        if (text && row.contains(text)) { remember(text, row); return }
-        hitRow ??= row
-      }
-      // DSH's faded reasoning viewport can hit the wrapper instead
-      // of its Markdown. Use the paragraph's geometry in that case.
-      const candidates = (hitRow ?? host).querySelectorAll(translation + ' :is(' + textBlock + ')')
-      for (const candidate of candidates) {
-        if (readingPort(candidate) !== host || !usable(candidate, host)) continue
-        const bounds = candidate.getBoundingClientRect()
-        if (bounds.top <= y && y < bounds.bottom) {
-          const row = candidate.closest(anchor)
-          if (usable(row, host)) { remember(candidate, row); return }
+    const viewport = window.visualViewport
+    const screenTop = viewport?.offsetTop ?? 0
+    const start = Math.max(rect.top, outer?.top ?? 0, screenTop)
+    const end = Math.min(rect.bottom, outer?.bottom ?? window.innerHeight, screenTop + (viewport?.height ?? window.innerHeight))
+    if (!width || !height || start >= end || top < 0) return
+    const floor = host.scrollHeight - height
+    const tail = host.matches(processBody) && floor > 4 && Math.abs(floor - top) <= tolerance
+    const snapshot: Snapshot = { top, width, height, tail }
+    state.snapshot = snapshot
+    if (top <= tolerance || tail || followsTail(host)) return
+
+    const remember = (row: Element, node?: Element) => {
+      const position: Position = { row, rowY: row.getBoundingClientRect().top - rect.top }
+      if (node) {
+        const wrapper = node.closest(translation)
+        const bounds = node.getBoundingClientRect()
+        position.block = {
+          node, text: node.textContent, y: bounds.top - rect.top, height: bounds.height,
+          inset: Math.max(0, Math.min(bounds.height, start - bounds.top)),
+          wrapper: wrapper ? [...row.querySelectorAll(translation)].indexOf(wrapper) : -1,
+          ordinal: [...(wrapper ?? row).querySelectorAll(textBlock)].indexOf(node),
         }
       }
-      if (hitRow) { remember(hitRow, hitRow); return }
+      snapshot.position = position
     }
-    // An outer reading line can run through a clipped, independently
-    // scrolled reasoning body. Its enclosing group still anchors the outer view.
+    for (const offset of [Math.min(20, (end - start) / 2), 48, 80]) {
+      const line = start + offset
+      if (line >= end) break
+      let hitRow: Element | undefined
+      for (const fraction of [0.5, 0.27, 0.73]) {
+        const hit = document.elementFromPoint?.(rect.left + rect.width * fraction, line)
+        if (!usable(hit, host)) continue
+        const row = hit.closest(anchor)
+        if (!usable(row, host)) continue
+        const block = hit.closest(textBlock)
+        if (block && row.contains(block)) { remember(row, block); return }
+        hitRow ??= row
+      }
+      // In the host's edge fade, hit testing may return the wrapper rather than the Markdown.
+      for (const block of (hitRow ?? host).querySelectorAll(translation + ' :is(' + textBlock + ')')) {
+        if (!usable(block, host)) continue
+        const bounds = block.getBoundingClientRect()
+        if (bounds.top > line || line >= bounds.bottom) continue
+        const row = block.closest(anchor)
+        if (usable(row, host)) { remember(row, block); return }
+      }
+      if (hitRow) { remember(hitRow); return }
+    }
+    // The inner group owns the position of its text; the outer view anchors the enclosing row.
     for (const row of host.querySelectorAll(anchor)) {
-      if (readingPort(row) !== host || !usable(row, host)) continue
+      if (!usable(row, host)) continue
       const bounds = row.getBoundingClientRect()
-      if (bounds.bottom <= rect.top || bounds.top >= rect.bottom) continue
-      state.position = { block: row, y: bounds.top - rect.top, row, rowY: bounds.top - rect.top }
-      return
+      if (bounds.bottom > start && bounds.top < end) { remember(row); return }
     }
   }
 
-  function schedule() {
-    if (paint !== null) return
-    paint = window.requestAnimationFrame(() => {
-      paint = null
-      // Only capture elements after layout/scroll settles for this frame.
-      for (const [host, state] of hosts) sample(host, state)
+  function restore(host: Element, state: Port, rebuilding: boolean) {
+    const saved = state.snapshot
+    if (!saved || !host.isConnected || state.touching || state.readingUntil > now() || host.closest(hidden) || followsTail(host) ||
+      host.querySelector('[data-input-fold]') || host.clientHeight !== saved.height || host.clientWidth !== saved.width) return
+    const top = host.scrollTop
+    const max = Math.max(0, host.scrollHeight - host.clientHeight)
+    if (top < 0 || top > max + tolerance) return
+    // React can remove all Markdown blocks and then put them back within one commit. WebKit
+    // clamps scrollTop to the *intermediate* range, even when the final content actually grew.
+    const oldBlock = saved.position?.block?.node
+    const rebuiltDuringClamp = top < saved.top && (rebuilding || (oldBlock !== undefined && !host.contains(oldBlock)))
+    // Otherwise a move since our last sample belongs to the browser, the host, or the reader.
+    if (!rebuiltDuringClamp && Math.abs(top - Math.min(saved.top, max)) > tolerance) return
+    let target = max
+    if (!saved.tail) {
+      if (!saved.position) return
+      const { row, rowY, block } = saved.position
+      const key = row.getAttribute('data-chat-anchor-key')
+      const nextRow = usable(row, host) ? row : [...host.querySelectorAll(anchor)].find(candidate =>
+        candidate.getAttribute('data-chat-anchor-key') === key && usable(candidate, host))
+      // An empty data-chat-motion enables animations for the turn; only explicit transitions own this row.
+      if (!nextRow || nextRow.closest('[data-chat-motion="collapse"], [data-chat-motion="reveal"]')) return
+      let node = nextRow
+      let y = rowY
+      let inset = 0
+      if (block) {
+        const scope = block.wrapper < 0 ? nextRow : nextRow.querySelectorAll(translation)[block.wrapper] ?? nextRow
+        let next: Element | null | undefined = block.node
+        if (!usable(next, host) || !scope.contains(next) || next.textContent !== block.text) {
+          const blocks = [...scope.querySelectorAll(textBlock)]
+          // Translation can change the Markdown structure above an untouched paragraph. React may
+          // reuse its DOM node for different text, so prefer the same text over the old DOM index.
+          const sameText = blocks.filter(candidate => candidate.tagName === block.node.tagName &&
+            candidate.textContent === block.text && usable(candidate, host))
+          next = sameText.length === 1 ? sameText[0] : blocks[block.ordinal]
+        }
+        if (usable(next, host) && nextRow.contains(next)) {
+          node = next
+          y = block.y + block.inset
+          // A visible paragraph's top is stable. If it starts above the screen, keep the same
+          // fraction of the paragraph in view when the original and translation wrap differently.
+          inset = block.height > 0 ? block.inset / block.height * node.getBoundingClientRect().height : 0
+        }
+      }
+      const delta = node.getBoundingClientRect().top - host.getBoundingClientRect().top + inset - y
+      target = Math.max(0, Math.min(max, top + delta))
+    }
+    if (Math.abs(target - top) > tolerance) host.scrollTo({ top: target, behavior: 'instant' })
+  }
+
+  function settle(changed: Map<Element, boolean>) {
+    // Apply both corrections before measuring the new snapshots. Input and unclamped browser
+    // movement are never overwritten. No correction is retried in a later frame.
+    for (const [host, rebuilding] of changed) {
+      const state = ports.get(host)
+      if (state) restore(host, state, rebuilding)
+    }
+    for (const host of changed.keys()) {
+      const state = ports.get(host)
+      if (state) capture(host, state)
+    }
+  }
+
+  function schedule(hosts: Iterable<Element>) {
+    for (const host of hosts) if (ports.has(host)) queued.add(host)
+    if (!queued.size || frame !== null) return
+    frame = window.requestAnimationFrame(() => {
+      frame = null
+      for (const host of queued) {
+        const state = ports.get(host)
+        if (state) capture(host, state)
+      }
+      queued.clear()
     })
   }
 
-  function watch(host: Element) {
-    if (hosts.has(host)) return
-    const state: HostState = { position: null, nestedTail: false, readingUntil: 0, release }
-    const events = (event: Event) => {
-      if (event.type === 'keydown' && (!(event instanceof KeyboardEvent) || !scrollKeys.has(event.key) ||
-        (isElement(event.target) && event.target.closest('input, textarea, select, button, [contenteditable]')))) return
-      if (event.type !== 'scroll' || state.readingUntil > now()) state.readingUntil = now() + 220
-      schedule()
+  const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(entries => {
+    const changed = new Map<Element, boolean>()
+    const refresh = new Set<Element>()
+    for (const { target, contentRect } of entries) {
+      const entry = translations.get(target)
+      if (entry) {
+        if (entry.height !== undefined && Math.abs(entry.height - contentRect.height) > 0.5) {
+          for (const host of entry.ports) changed.set(host, false)
+        }
+        entry.height = contentRect.height
+      }
+      for (const host of portsFor(target)) refresh.add(host)
     }
-    for (const type of eventTypes) host.addEventListener(type, events, { passive: true })
+    // Includes delayed reflow, e.g. when an image in translated Markdown finishes loading.
+    settle(changed)
+    schedule(refresh)
+  })
+
+  function watch(host: Element): Port {
+    const state: Port = { content: null, touching: false, readingUntil: 0, release }
+    const scroll = () => {
+      if (state.readingUntil > now()) state.readingUntil = now() + gestureGrace
+      schedule([host])
+      if (host.matches(transcript)) {
+        // Outer scrolling also changes which line of a nested viewport is visible on screen.
+        schedule([...ports.keys()].filter(port => port !== host && host.contains(port)))
+      }
+    }
+    host.addEventListener('scroll', scroll, { passive: true })
+    resize?.observe(host)
     function release() {
-      for (const type of eventTypes) host.removeEventListener(type, events)
-      hosts.delete(host)
+      host.removeEventListener('scroll', scroll)
+      resize?.unobserve(host)
+      if (state.content) resize?.unobserve(state.content)
+      queued.delete(host)
+      ports.delete(host)
     }
-    hosts.set(host, state)
-    sample(host, state)
+    ports.set(host, state)
+    capture(host, state)
+    return state
   }
 
-  function keepPosition(host: Element) {
-    const state = hosts.get(host)
-    const saved = state?.position
-    if (!state || state.readingUntil > now() || host.scrollTop < 0 || followsTail(host) ||
-      host.closest('[hidden], [aria-hidden="true"]') ||
-      host.querySelector('[data-chat-motion], [data-input-fold]')) return
-    if (state.nestedTail) {
-      const floor = Math.max(0, host.scrollHeight - host.clientHeight)
-      if (Math.abs(host.scrollTop - floor) > 1) host.scrollTop = floor
+  function input(event: Event) {
+    if (event.type === 'touchend' || event.type === 'touchcancel') {
+      if (typeof TouchEvent === 'undefined' || !(event instanceof TouchEvent) || event.touches.length === 0) {
+        for (const state of ports.values()) state.touching = false
+      }
       return
     }
-    if (!saved) return
-    let block: Element | null | undefined = saved.block
-    let y = saved.y
-    if (!usable(block, host)) {
-      block = usable(saved.wrapper, host) && (saved.ordinal ?? -1) >= 0
-        ? saved.wrapper.querySelectorAll(textBlock)[saved.ordinal ?? -1] : null
-      if (!usable(block, host)) { block = saved.row; y = saved.rowY }
+    if (!isElement(event.target) || (event.type === 'keydown' &&
+      (!(event instanceof KeyboardEvent) || !scrollKeys.has(event.key) ||
+        event.target.closest('input, textarea, select, button, [contenteditable]')))) return
+    for (const host of portsFor(event.target)) {
+      const state = ports.get(host)
+      if (!state) continue
+      if (event.type === 'touchstart') state.touching = true
+      else state.readingUntil = now() + gestureGrace
     }
-    if (!usable(block, host) || readingPort(block) !== host) return
-    const delta = relativeTop(block, host) - y
-    if (Math.abs(delta) <= 1) return // Native scroll anchoring may already have compensated.
-    const max = Math.max(0, host.scrollHeight - host.clientHeight)
-    const target = Math.max(0, Math.min(max, host.scrollTop + delta))
-    if (Math.abs(target - host.scrollTop) > 1) host.scrollTop = target
+  }
+
+  function reconcile() {
+    const live = new Set<Element>()
+    for (const host of document.querySelectorAll(transcript + ', ' + processBody)) {
+      if (host.closest(hidden) || (host.matches(processBody) && (host.closest(expanded) || !host.closest(transcript)))) continue
+      live.add(host)
+      const state = ports.get(host) ?? watch(host)
+      const flow = host.matches(transcript) ? '[data-chat-flow]' : '[data-step-process-content]'
+      const child = [...host.querySelectorAll(flow)].find(node => readingPort(node) === host) ?? host.firstElementChild
+      const content = child && !child.matches([transcript, processBody, translation].join(', ')) ? child : null
+      if (state.content !== content) {
+        if (state.content) resize?.unobserve(state.content)
+        state.content = content
+        if (content) resize?.observe(content)
+      }
+    }
+    for (const [host, state] of ports) if (!live.has(host)) state.release()
+    const wrappers = new Set(document.querySelectorAll(translation))
+    for (const wrapper of wrappers) {
+      const entry = translations.get(wrapper)
+      const parents = portsFor(wrapper)
+      if (entry) entry.ports = parents
+      else {
+        translations.set(wrapper, { ports: parents })
+        resize?.observe(wrapper)
+      }
+    }
+    for (const wrapper of translations.keys()) if (!wrappers.has(wrapper)) {
+      resize?.unobserve(wrapper)
+      translations.delete(wrapper)
+    }
   }
 
   const observer = new MutationObserver(records => {
-    const change = new Set<Element>()
+    const changed = new Map<Element, boolean>()
+    const change = (host: Element, rebuilding: boolean) => changed.set(host, rebuilding || changed.get(host) === true)
+    const refresh = new Set<Element>()
     let scan = false
     for (const record of records) {
       const target = isElement(record.target) ? record.target : record.target.parentElement
-      const translated = target?.closest(translation)
-      if (translated) {
-        for (const port of ports(translated)) change.add(port)
-      } else if (record.type === 'childList') {
+      if (!target) continue
+      const outer = target.closest(transcript)
+      if (!outer) {
+        if (record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].some(node =>
+          isElement(node) && (node.matches(transcript) || node.querySelector(transcript)))) scan = true
+        if (record.type === 'attributes' && target.querySelector(transcript)) scan = true
+        continue
+      }
+      const wrapper = target.closest(translation)
+      const rebuilding = !!wrapper && record.type === 'childList' && [...record.removedNodes].some(node =>
+        isElement(node) && (node.matches(textBlock) || node.querySelector(textBlock)))
+      for (const host of portsFor(target)) {
+        refresh.add(host)
+        if (wrapper) change(host, rebuilding)
+      }
+      if (record.type === 'childList' && !wrapper) {
         for (const node of [...record.addedNodes, ...record.removedNodes]) {
-          if (isElement(node) && (node.matches(translation) || node.querySelector(translation))) scan = true
+          if (!isElement(node)) continue
+          if (node.matches(structure) || node.querySelector(structure)) scan = true
+          const wrappers = node.matches(translation) ? [node] : node.querySelectorAll(translation)
+          for (const item of wrappers) {
+            for (const host of translations.get(item)?.ports ?? []) change(host, !item.isConnected)
+            if (item.isConnected) for (const host of portsFor(item)) change(host, false)
+          }
+        }
+      } else if (record.type === 'attributes' && record.attributeName !== 'data-translation-view' &&
+        (record.attributeName === 'data-cot-translation' || target.matches(structure) || target.querySelector(structure))) {
+        scan = true
+        if (record.attributeName === 'data-cot-translation') {
+          for (const host of translations.get(target)?.ports ?? []) change(host, false)
         }
       }
     }
-    for (const port of change) keepPosition(port)
+    // Use the snapshots from before the commit, including when the entire translation wrapper changed.
+    settle(changed)
     if (scan) reconcile()
-    if (change.size || scan) schedule()
+    schedule(refresh)
   })
 
-  function reconcile() {
-    const live = new Set()
-    for (const node of document.querySelectorAll(translation)) {
-      for (const port of ports(node)) { live.add(port); watch(port) }
-    }
-    for (const [host, state] of hosts) if (!live.has(host)) state.release()
-  }
-
+  const inputTypes = ['touchstart', 'touchmove', 'touchend', 'touchcancel', 'wheel', 'keydown']
+  const viewportChange = () => schedule(ports.keys())
   function disconnect() {
     observer.disconnect()
-    if (paint !== null) window.cancelAnimationFrame(paint)
-    paint = null
-    for (const state of hosts.values()) state.release()
+    resize?.disconnect()
+    for (const type of inputTypes) document.removeEventListener(type, input, true)
+    window.removeEventListener('resize', viewportChange)
+    window.visualViewport?.removeEventListener('resize', viewportChange)
+    window.visualViewport?.removeEventListener('scroll', viewportChange)
+    if (frame !== null) window.cancelAnimationFrame(frame)
+    frame = null
+    for (const state of ports.values()) state.release()
+    translations.clear()
     active = false
   }
   function sync() {
@@ -185,7 +338,11 @@ export function mountTranslationScroll(media: MediaQueryList, mobile: () => bool
     if (active) return
     active = true
     observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true,
-      attributes: true, attributeFilter: ['data-translation-view'] })
+      attributes: true, attributeFilter: ['data-translation-view', 'data-cot-translation', 'data-group-expanded-mode', 'hidden', 'aria-hidden'] })
+    for (const type of inputTypes) document.addEventListener(type, input, { capture: true, passive: true })
+    window.addEventListener('resize', viewportChange)
+    window.visualViewport?.addEventListener('resize', viewportChange)
+    window.visualViewport?.addEventListener('scroll', viewportChange)
     reconcile()
   }
   media.addEventListener('change', sync)
