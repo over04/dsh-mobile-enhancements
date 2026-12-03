@@ -4,72 +4,92 @@
     {
       "version": "0.1.1-dev.1",
       "source": "0c85882a4ef42401cae1b82f8bbe325c3a65dcd6",
-      "commit": "10ec31aaf196001bdb9b1e66cb429af52d357532"
+      "commit": "10ec31aaf196001bdb9b1e66cb429af52d357532",
+      "channel": "dev"
     },
     {
       "version": "0.1.1-dev.2",
       "source": "f994e6919f5c7cc39334e4c4beadb689b193025c",
-      "commit": "84d0a4361966ab716d7c1e5b214cd8df453a0ac8"
+      "commit": "84d0a4361966ab716d7c1e5b214cd8df453a0ac8",
+      "channel": "dev"
     },
     {
       "version": "0.1.1-dev.3",
       "source": "9a7424ca044737eac927b68501e7eec41da68fe9",
-      "commit": "8329b329e0f8117bb5270d57b1257d0fa1d006cf"
+      "commit": "8329b329e0f8117bb5270d57b1257d0fa1d006cf",
+      "channel": "dev"
     },
     {
       "version": "0.1.1-dev.4",
       "source": "21ee141360131e52beb96bfd1f31bd08fa4bf44a",
-      "commit": "2ac0dc227b7fc6f94f383e3cbf7e8a99a5aa7062"
+      "commit": "2ac0dc227b7fc6f94f383e3cbf7e8a99a5aa7062",
+      "channel": "dev"
     },
     {
       "version": "0.1.1-dev.5",
       "source": "0fe5b718755f3dca1f9fdee4d72fd3222d24eb32",
-      "commit": "6f81b09a131144b9ab3e5e009fbc20e6a5824591"
+      "commit": "6f81b09a131144b9ab3e5e009fbc20e6a5824591",
+      "channel": "dev"
     },
     {
       "version": "0.1.1-dev.6",
       "source": "e550e9f9dfc630f200fd3d3c1c152672ca77b4d2",
-      "commit": "9d12eb0c1338600495a8194e106feb2f7528291f"
+      "commit": "9d12eb0c1338600495a8194e106feb2f7528291f",
+      "channel": "dev"
     },
     {
       "version": "0.1.1-dev.7",
       "source": "0f5abbccb8dba0827cfab60ef9547cc5d81e4d1f",
-      "commit": "a4cbd5836e336fb30965392649819b20c039617a"
+      "commit": "a4cbd5836e336fb30965392649819b20c039617a",
+      "channel": "dev"
     },
     {
       "version": "0.1.1-dev.8",
       "source": "890bbedbbe513b248266edb668da671e73c75a37",
-      "commit": "094d95b55faa8a97d547a1ec5ef723972748e7e9"
+      "commit": "094d95b55faa8a97d547a1ec5ef723972748e7e9",
+      "channel": "dev"
     },
     {
       "version": "0.1.1-dev.9",
       "source": "a591740ebf2b63cb98777543ba9d40b91e5ef886",
-      "commit": "92de7e5bafbe255d79cbb8ae9538492d0adcb47a"
+      "commit": "92de7e5bafbe255d79cbb8ae9538492d0adcb47a",
+      "channel": "dev"
     },
     {
       "version": "0.1.1-dev.10",
       "source": "eff1055e2eec29741db28ed522d428ad3c62a830",
-      "commit": "570d960b60f3d74706821246963fa1a7b4ef6b20"
+      "commit": "570d960b60f3d74706821246963fa1a7b4ef6b20",
+      "channel": "dev"
     },
     {
       "version": "0.1.1-dev.11",
       "source": "ab5e3779e996975518a35a31d558651ba4dbbcaa",
-      "commit": "787568312ab71fd3abf0f5faf5a330ce4c7d4333"
+      "commit": "787568312ab71fd3abf0f5faf5a330ce4c7d4333",
+      "channel": "dev"
     },
     {
       "version": "0.1.1-dev.12",
       "source": "27d870322bcf38c665dee82b37c88299e6d01c8a",
-      "commit": "6ab85fe8315dfca16813445ce99ba7e33560c428"
+      "commit": "6ab85fe8315dfca16813445ce99ba7e33560c428",
+      "channel": "dev"
     },
     {
       "version": "0.1.1-dev.13",
       "source": "8aae72e71a861c96713bff6c11d72df5593f2f6f",
-      "commit": "fa53509b5ef495d0fb94572b042bc97e71704786"
+      "commit": "fa53509b5ef495d0fb94572b042bc97e71704786",
+      "channel": "dev"
     },
     {
       "version": "0.1.1-dev.14",
       "source": "72f2494a10ec7ef94dc3e4266effd2cef33ebdef",
-      "commit": "9e32e1d10dae8b12e57c04e236ceba4c76f036c7"
+      "commit": "9e32e1d10dae8b12e57c04e236ceba4c76f036c7",
+      "channel": "dev"
+    },
+    {
+      "version": "0.1.1-dev.15",
+      "source": "89b81037b6f8020eeb97698f916c9e8095a38dcb",
+      "commit": "ceace95c277e2d1e96f2585a36b0c61f6850b556",
+      "publishedAt": 1796327891
     }
   ]
 }
