@@ -6,24 +6,36 @@
   "license": "MIT",
   "main": "./lib/index.js",
   "exports": {
-    ".": "./lib/index.js",
-    "./client": "./lib/client.js",
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "types": "./lib/types/client/index.d.ts",
+      "default": "./lib/client.js"
+    },
+    "./src/*": "./src/*",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json"
   },
   "files": [
-    "lib",
+    "lib/index.js",
+    "lib/client.js",
+    "lib/types/**/*.d.ts",
+    "lib/types/**/*.d.ts.map",
+    "lib/**/*.js.map",
     "locale/*.json",
     "icon.svg",
+    "cordis.patch.yml",
     "README.md",
     "LICENSE",
-    "cordis.patch.yml"
+    "src"
   ],
   "scripts": {
     "test": "node --test",
-    "check": "npm run typecheck",
-    "build": "node scripts/build.ts",
-    "typecheck": "tsc --noEmit"
+    "build": "node scripts/build.ts && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck"
   },
   "devDependencies": {
     "@types/node": "24.0.0",
@@ -47,5 +59,6 @@
   "engines": {
     "dsh": ">=0.2.0-0 <0.3.0-0"
   },
-  "icon": "./icon.svg"
+  "icon": "./icon.svg",
+  "types": "./lib/types/index.d.ts"
 }

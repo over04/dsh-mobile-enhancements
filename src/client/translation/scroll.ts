@@ -190,9 +190,11 @@ export function mountTranslationScroll(media: MediaQueryList, mobile: () => bool
     if (entry.current === undefined) {
       const from = entry.height
       const natural = naturalHeight(wrapper)
-      // Only a wrapper that is part of the transcript's own scroll range: a capped reasoning body
-      // scrolls inside itself, where DSH already eases the follow.
-      if (from === undefined || natural === undefined || entry.ports.length !== 1 || !host.matches(transcript) ||
+      // A capped reasoning body scrolls inside itself, where DSH already eases the follow; only a
+      // body with room to spare leaves the transcript's own range to this wrapper.
+      const inner = entry.ports[1]
+      if (from === undefined || natural === undefined || !host.matches(transcript) ||
+        (inner !== undefined && inner.scrollHeight - inner.clientHeight > tolerance) ||
         Math.abs(natural - from) < 16 || natural < from * 0.25 || !followsTail(host) ||
         state.touching || state.readingUntil > now() ||
         reduce.matches || wrapper.closest(hidden + ', ' + folding)) return
