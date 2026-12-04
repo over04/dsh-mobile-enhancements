@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { devices, webkit } from 'playwright-core'
 
-const binary = process.env.DSH_BIN ?? 'dsh'
+const binary = process.env.DSH_CLI ? process.execPath : process.env.DSH_BIN ?? 'dsh'
+const cliArgs = process.env.DSH_CLI ? [process.env.DSH_CLI] : []
 const spec = process.argv[2] ?? 'git+https://github.com/over04/dsh-mobile-enhancements.git#dev'
 const fixture = await mkdtemp(join(tmpdir(), 'dsh-mobile-webkit-'))
 const home = join(fixture, 'dsh')
@@ -60,10 +61,10 @@ try {
     enabled: false
 `)
   for (const source of [process.env.BETTER_SIDEBAR, spec].filter(Boolean)) {
-    const install = spawn(binary, ['plugin', '--profile', 'web', 'add', source, '--store-dir', process.env.DSH_TEST_STORE ?? join(fixture, 'store')], { env, cwd: fixture, stdio: 'inherit' })
+    const install = spawn(binary, [...cliArgs, 'plugin', '--profile', 'web', 'add', source, '--store-dir', process.env.DSH_TEST_STORE ?? join(fixture, 'store')], { env, cwd: fixture, stdio: 'inherit' })
     assert.equal((await exited(install)).code, 0, 'Plugin install: ' + source)
   }
-  server = spawn(binary, ['web', '--patch', patch, '--port', '0', '--no-open'], { env, cwd: workspace })
+  server = spawn(binary, [...cliArgs, 'web', '--patch', patch, '--port', '0', '--no-open'], { env, cwd: workspace })
   serverExit = exited(server)
   const url = await boot(server, serverExit)
   browser = await webkit.launch(process.env.WEBKIT_EXECUTABLE ? { executablePath: resolve(process.env.WEBKIT_EXECUTABLE) } : {})

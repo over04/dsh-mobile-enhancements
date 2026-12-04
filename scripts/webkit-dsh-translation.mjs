@@ -10,7 +10,9 @@ import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { chromium, devices, webkit } from 'playwright-core'
 import assert from 'node:assert/strict'
-if (!process.env.DSH_PREFIX || !process.env.DSH_BIN) throw Error('Set DSH_PREFIX and DSH_BIN for your RC.5 installation')
+if (!process.env.DSH_PREFIX || (!process.env.DSH_BIN && !process.env.DSH_CLI)) throw Error('Run this fixture using the shared dsh-compat exec command')
+const binary = process.env.DSH_CLI ? process.execPath : process.env.DSH_BIN
+const cliArgs = process.env.DSH_CLI ? [process.env.DSH_CLI] : []
 const require = createRequire(join(process.env.DSH_PREFIX,'package.json'))
 const load = name => import(pathToFileURL(require.resolve(name)).href)
 const { Context } = await load('@deepseek-ai/cordis')
@@ -174,10 +176,10 @@ let host, browser
 try {
   if (process.env.DSH_TRANSLATION_BASELINE !== '1') {
     const source = process.argv[2] ?? 'file:' + new URL('..', import.meta.url).pathname
-    const dep=spawn(process.env.DSH_BIN,['plugin','--profile','web','add',source,...process.argv.slice(3),'--store-dir',process.env.DSH_TEST_STORE ?? join(temp,'store')],{...options,stdio:'inherit'})
+    const dep=spawn(binary, [...cliArgs, 'plugin','--profile','web','add',source,...process.argv.slice(3),'--store-dir',process.env.DSH_TEST_STORE ?? join(temp,'store')],{...options,stdio:'inherit'})
     assert.equal((await once(dep,'exit'))[0],0)
   }
-  host=spawn(process.env.DSH_BIN,['web','--patch',patch,'--port','0','--no-open'],options)
+  host=spawn(binary, [...cliArgs, 'web','--patch',patch,'--port','0','--no-open'],options)
   let out=''
   const url=await new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>reject(Error('boot timeout '+out.slice(-1200))),60000)

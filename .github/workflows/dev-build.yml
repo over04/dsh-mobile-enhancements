@@ -13,5 +13,4 @@ jobs:
     with:
       channel: dev
       runtime: 'lib/index.js,lib/client.js,cordis.patch.yml,package.json,package-lock.json'
-      test: 'npm test'
     secrets: inherit

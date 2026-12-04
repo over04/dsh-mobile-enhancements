@@ -59,6 +59,9 @@
   "engines": {
     "dsh": ">=0.2.0-0 <0.3.0-0"
   },
+  "dshTest": {
+    "webVersions": ["0.2.0-rc.1", "0.2.3-alpha.3"]
+  },
   "icon": "./icon.svg",
   "types": "./lib/types/index.d.ts"
 }
