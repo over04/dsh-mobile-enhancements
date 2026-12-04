@@ -276,6 +276,50 @@ const cases = [
     })
     await atTail(page)
   }],
+  ['向下滑到末尾后，滚动余势不会在正文增长时解除跟随', async page => {
+    await land(page, '#outer')
+    await page.locator('#outer').evaluate(host => {
+      host.dispatchEvent(new WheelEvent('wheel', { deltaY: 45, bubbles: true }))
+      const end = host.scrollTop
+      host.querySelector('#tip').innerHTML = '<p style="height:200px">New streamed answer</p>'
+      host.scrollTop = end + 30
+    })
+    await atTail(page)
+    await height(page, '#tip p', 275)
+    await atTail(page)
+  }],
+  ['宿主折叠动画期间不抢滚动位置，结束后立即贴住流式正文', async page => {
+    await land(page, '#outer')
+    const samples = await page.locator('#outer').evaluate(host => new Promise(resolve => {
+      const flow = host.querySelector('#flow')
+      const tip = host.querySelector('#tip')
+      const channel = new MessageChannel()
+      const samples = []
+      const start = host.scrollTop
+      let frame = 0
+      flow.setAttribute('data-input-fold', '')
+      function next() {
+        requestAnimationFrame(() => {
+          tip.innerHTML = '<p style="height:' + (160 + frame * 40) + 'px">Streaming answer ' + frame + '</p>'
+          host.scrollTop = start + frame * 30
+          channel.port2.postMessage(null)
+        })
+      }
+      channel.port1.onmessage = () => {
+        samples.push(host.scrollTop - (start + frame * 30))
+        if (++frame < 6) next()
+        else {
+          channel.port1.close()
+          channel.port2.close()
+          flow.removeAttribute('data-input-fold')
+          resolve(samples)
+        }
+      }
+      next()
+    }))
+    assert.ok(samples.every(offset => Math.abs(offset) <= 1), 'Offsets fighting the host per frame: ' + JSON.stringify(samples))
+    await atTail(page)
+  }],
   ['切换会话和卸载后不继承旧的跟随状态', async page => {
     await land(page, '#outer')
     await page.locator('#flow').evaluate(flow => {

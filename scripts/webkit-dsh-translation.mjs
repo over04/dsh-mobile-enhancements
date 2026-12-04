@@ -51,6 +51,7 @@ const pending = new Promise(r=>{release=r})
 let requests=0
 let modelRequests = 0
 const { promise: thinkingMore, resolve: sendThinkingMore } = Promise.withResolvers()
+const { promise: answerStream, resolve: streamAnswer } = Promise.withResolvers()
 const { promise: answerComplete, resolve: finishAnswer } = Promise.withResolvers()
 const { promise: toolReady, resolve: sendTool } = Promise.withResolvers()
 const { promise: shortTranslation, resolve: sendShort } = Promise.withResolvers()
@@ -82,6 +83,12 @@ const translator=createServer(async (req,res)=>{
       await followingStep
       emit('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
       emit('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Live answer after the tool.' } })
+      await answerStream
+      for (let i = 1; i <= 24; i++) {
+        emit('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '\n\nStreaming answer paragraph ' + i + '. ' +
+          'This line wraps as the answer grows on the phone screen. '.repeat(3) } })
+        await delay(45)
+      }
       await answerComplete
       emit('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '\n\n' + ('Answer completed with more text. '.repeat(30)) } })
       emit('content_block_stop', { index: 0 })
@@ -183,7 +190,7 @@ try {
   await trans.first().waitFor()
   await page.waitForFunction(()=>document.querySelector('[data-cot-translation]')?.textContent.includes('Reasoning fragment 12'))
   if (!desktop) {
-    await page.addStyleTag({content:'[data-conversation-scroll], [data-step-process-body] { overflow-anchor: none !important; }'})
+    const withoutNativeAnchoring = await page.addStyleTag({content:'[data-conversation-scroll], [data-step-process-body] { overflow-anchor: none !important; }'})
     const state=()=>page.evaluate(()=>{
       const root=document.querySelector('[data-cot-translation]')
       const anchor=[...root.querySelectorAll('p')].find(p=>/^(Reasoning fragment 12\.|片段 12：)/.test(p.textContent))
@@ -252,7 +259,7 @@ try {
     assert.ok(Math.abs(inOriginal.progress - inTranslation.progress) < 0.02,
       'Reading position within a long paragraph: ' + JSON.stringify({inTranslation, inOriginal}))
     console.log('PASS: 18 native translation updates, original/translated switches and long-paragraph reading; max anchor drift ' + maxDrift + 'px')
-
+    await withoutNativeAnchoring.evaluate(style => style.remove())
   } else release()
   const composer = page.locator('[data-composer-input]')
   await composer.fill('Run a streaming fixture')
@@ -359,15 +366,50 @@ try {
     await page.getByText('Live answer after the tool.', { exact: true }).waitFor()
     await atTail('Reply starting after the tool result')
   }
+  await scroll.evaluate(host => {
+    const channel = new MessageChannel()
+    const samples = []
+    window.stopTailRecording = () => {
+      channel.port1.close()
+      channel.port2.close()
+      cancelAnimationFrame(frame)
+      return samples
+    }
+    let frame = requestAnimationFrame(tick)
+    function tick() {
+      channel.port2.postMessage(null)
+      frame = requestAnimationFrame(tick)
+    }
+    channel.port1.onmessage = () => {
+      const end = host.scrollHeight - host.clientHeight
+      const top = host.scrollTop
+      const following = !!host.querySelector('[data-chat-following-tail]')
+      const fold = !!host.querySelector('[data-input-fold]')
+      const previous = samples.at(-1)
+      if (!previous || previous.end !== end || previous.top !== top || previous.following !== following || previous.fold !== fold) {
+        samples.push({ end, top, following, fold })
+      }
+    }
+  })
+  streamAnswer()
+  await page.getByText(/^Streaming answer paragraph 24\./).waitFor()
+  await atTail('Reply still streaming')
   finishAnswer()
   await page.getByText(/^Answer completed with more text/).waitFor()
   await page.waitForSelector('[data-chat-turn="6"][data-chat-flow-kind="turn-tail"]', { state: 'attached' })
   await atTail('Reply and turn completed')
+  const samples = await page.evaluate(() => window.stopTailRecording())
+  const renderedHeights = new Set(samples.map(s => s.end)).size
+  assert.ok(renderedHeights >= 5, 'The answer must grow in multiple rendered updates')
+  const displaced = samples.filter(s => Math.abs(s.end - s.top) > 1 || !s.following)
+  assert.deepEqual(displaced, [], 'Frames leaving the bottom during answer generation')
   console.log('PASS: ' + (desktop ? 'desktop ' : 'mobile ') + (android ? 'Chromium' : 'WebKit') +
-    ' — expanded thinking, concurrent tool and translation, tool result, streamed reply and turn completion')
+    ' — expanded thinking, concurrent tool and translation, tool result, streamed reply and turn completion; ' +
+    renderedHeights + ' distinct scroll ranges tracked during the reply')
 } finally {
   release()
   sendThinkingMore()
+  streamAnswer()
   finishAnswer()
   sendTool()
   sendShort()

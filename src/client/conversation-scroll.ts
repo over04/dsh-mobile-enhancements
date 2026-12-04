@@ -196,7 +196,8 @@ export function mountConversationScroll(media: MediaQueryList) {
 
     private readerMoved(current: ReturnType<typeof position>) {
       const delta = this.movement(current)
-      return this.direction === 'up' ? delta < -pixel : this.direction === 'down' ? delta > pixel
+      // Downward momentum can fill only part of a newly grown range. It cannot leave the tail.
+      return this.direction === 'up' ? delta < -pixel : this.direction === 'down' ? !this.pinned && delta > pixel
         : this.direction === 'either' && Math.abs(delta) > pixel
     }
 
@@ -207,13 +208,23 @@ export function mountConversationScroll(media: MediaQueryList) {
       this.sample(current)
     }
 
+    private yieldToHostFold(current: ReturnType<typeof position>) {
+      // DSH animates scrollTop and the trailing spacer together during a coordinated fold.
+      // The temporary floor is not the landing; writing to it would fight each animation frame.
+      if (this.view.matches(process) || !this.content.hasAttribute('data-input-fold')) return false
+      this.sample(current)
+      return true
+    }
+
     private scroll = (event: Event) => {
       if (event.target !== this.view || !this.view.clientHeight || this.view.closest(hidden)) return
       const current = position(this.view)
       const delta = this.movement(current)
       const reflow = this.dirty || current.end !== this.last.end
-      if (this.readerMoved(current) || delta > pixel && this.atBottom(current)) {
-        // A pan/keyboard action or a landing from the host's "return to bottom" button.
+      if (this.readerMoved(current)) { this.acceptMovement(current); return }
+      if (this.yieldToHostFold(current)) return
+      if (delta > pixel && this.atBottom(current)) {
+        // A landing from the host's "return to bottom" button.
         this.acceptMovement(current)
       } else if (this.pinned || reflow) {
         // A focus or host scroll can arrive after the layout observers have settled. A scroll
@@ -228,6 +239,7 @@ export function mountConversationScroll(media: MediaQueryList) {
       if (!this.view.isConnected || !this.view.clientHeight || !this.content.isConnected || this.view.closest(hidden)) return
       const current = position(this.view)
       if (this.readerMoved(current)) { this.acceptMovement(current); return }
+      if (this.yieldToHostFold(current)) return
       if (this.direction && !this.pinned && !this.dirty && current.end === this.last.end) return
       let target = current.top
       if (this.pinned) target = current.end
@@ -306,7 +318,7 @@ export function mountConversationScroll(media: MediaQueryList) {
       if (scan) reconcile()
     })
     observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true,
-      attributeFilter: ['hidden', 'aria-hidden', 'aria-expanded', 'data-group-expanded-mode', 'data-chat-following-tail'] })
+      attributeFilter: ['hidden', 'aria-hidden', 'aria-expanded', 'data-group-expanded-mode', 'data-chat-following-tail', 'data-input-fold'] })
 
     function onInput(node: EventTarget | null, direction: Direction) {
       if (!isElement(node)) return
