@@ -57,6 +57,31 @@ const { promise: toolReady, resolve: sendTool } = Promise.withResolvers()
 const { promise: shortTranslation, resolve: sendShort } = Promise.withResolvers()
 const { promise: longTranslation, resolve: sendLong } = Promise.withResolvers()
 const { promise: followingStep, resolve: secondStep } = Promise.withResolvers()
+const links = process.env.DSH_TEST_DIRECT_REPLY === 'links'
+const direct = links || process.env.DSH_TEST_DIRECT_REPLY === '1'
+const answerStart = direct ? '修表的人' : 'Live answer after the tool.'
+const answerEnd = direct ? '老周把表推回到她面前。' : 'Streaming answer paragraph 24.'
+const paragraphs = [
+  '“师傅，”她说，“我没说要修准。”',
+  '老周抬起头。',
+  '“我要它慢三分钟。就三分钟，不多不少。”',
+  '灯在他头顶嗡嗡地响。他把放大镜往上推了推，额头上一道红印。',
+  '“慢三分钟，是个什么用法？”',
+  '女人看了他一眼，像在掂量这个人值不值得说。“我爸走的那天早上，这块表停过一次。后来我拿去修，修回来就慢三分钟。他一直戴着，说这表好，跟我妈对得上。”',
+  '“对得上？”',
+  '“我妈那块快三分钟。”她说得很平，“两个人的表，差三分钟，一辈子没对上过。”',
+  '老周没说话。他低头看那块表，秒针在走，走得很轻，每一格都像踩在薄冰上。',
+  '“我爸去年冬天没的。”女人说，“现在这表自己准了。我戴了半年，它一分不差。我受不了。”',
+]
+const proseChunks = links
+  ? Array.from({ length: 7 }, (_, i) => [
+    '\n\n这是正文第 ' + (i + 1) + ' 段。详情见 [使用说明](',
+    'https://example.com/guide/' + 'mobile/streaming/chapter/'.repeat(6),
+    'application/example', ')。',
+  ]).flat().concat('\n\n' + answerEnd)
+  : direct ? ('\n\n' + [...paragraphs, ...paragraphs, answerEnd].join('\n\n')).match(/.{1,4}|\n+/gu)
+  : Array.from({ length: 24 }, (_, i) => '\n\nStreaming answer paragraph ' + (i + 1) + '. ' +
+    'This line wraps as the answer grows on the phone screen. '.repeat(3))
 const translator=createServer(async (req,res)=>{
   const chunks=[]
   for await(const b of req)chunks.push(b)
@@ -67,6 +92,19 @@ const translator=createServer(async (req,res)=>{
     const emit = (type, fields = {}) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n')
     emit('message_start', { message: { id: 'msg_' + step, type: 'message', role: 'assistant', model: body.model,
       content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 40, output_tokens: 1 } } })
+    const answer = async (index) => {
+      await followingStep
+      emit('content_block_start', { index, content_block: { type: 'text', text: '' } })
+      emit('content_block_delta', { index, delta: { type: 'text_delta', text: answerStart } })
+      await answerStream
+      for (const text of proseChunks) {
+        emit('content_block_delta', { index, delta: { type: 'text_delta', text } })
+        await delay(links ? 75 : direct ? 22 : 45)
+      }
+      await answerComplete
+      emit('content_block_delta', { index, delta: { type: 'text_delta', text: '\n\n' + ('Answer completed with more text. '.repeat(30)) } })
+      emit('content_block_stop', { index })
+    }
     if (step === 1) {
       emit('content_block_start', { index: 0, content_block: { type: 'thinking', thinking: '' } })
       emit('content_block_delta', { index: 0, delta: { type: 'thinking_delta', thinking: Array.from({length: 7}, (_, i) =>
@@ -76,24 +114,14 @@ const translator=createServer(async (req,res)=>{
         'Live thinking continued. ' + 'More text added while the thought is expanded. '.repeat(8)).join('\n\n') } })
       await toolReady
       emit('content_block_stop', { index: 0 })
-      emit('content_block_start', { index: 1, content_block: { type: 'tool_use', id: 'toolu_live_1', name: 'read', input: {} } })
-      emit('content_block_delta', { index: 1, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ file_path: join(cwd, 'fixture.txt') }) } })
-      emit('content_block_stop', { index: 1 })
-    } else {
-      await followingStep
-      emit('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
-      emit('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Live answer after the tool.' } })
-      await answerStream
-      for (let i = 1; i <= 24; i++) {
-        emit('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '\n\nStreaming answer paragraph ' + i + '. ' +
-          'This line wraps as the answer grows on the phone screen. '.repeat(3) } })
-        await delay(45)
+      if (direct) await answer(1)
+      else {
+        emit('content_block_start', { index: 1, content_block: { type: 'tool_use', id: 'toolu_live_1', name: 'read', input: {} } })
+        emit('content_block_delta', { index: 1, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ file_path: join(cwd, 'fixture.txt') }) } })
+        emit('content_block_stop', { index: 1 })
       }
-      await answerComplete
-      emit('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '\n\n' + ('Answer completed with more text. '.repeat(30)) } })
-      emit('content_block_stop', { index: 0 })
-    }
-    emit('message_delta', { delta: { stop_reason: step === 1 ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 50 } })
+    } else await answer(0)
+    emit('message_delta', { delta: { stop_reason: step === 1 && !direct ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 50 } })
     emit('message_stop')
     res.end()
     return
@@ -146,13 +174,13 @@ let host, browser
 try {
   if (process.env.DSH_TRANSLATION_BASELINE !== '1') {
     const source = process.argv[2] ?? 'file:' + new URL('..', import.meta.url).pathname
-    const dep=spawn(process.env.DSH_BIN,['plugin','--profile','web','add',source,'--store-dir',process.env.DSH_TEST_STORE ?? join(temp,'store')],{...options,stdio:'inherit'})
+    const dep=spawn(process.env.DSH_BIN,['plugin','--profile','web','add',source,...process.argv.slice(3),'--store-dir',process.env.DSH_TEST_STORE ?? join(temp,'store')],{...options,stdio:'inherit'})
     assert.equal((await once(dep,'exit'))[0],0)
   }
   host=spawn(process.env.DSH_BIN,['web','--patch',patch,'--port','0','--no-open'],options)
   let out=''
   const url=await new Promise((resolve,reject)=>{
-    const timer=setTimeout(()=>reject(Error('boot timeout '+out.slice(-1200))),24000)
+    const timer=setTimeout(()=>reject(Error('boot timeout '+out.slice(-1200))),60000)
     const data=b=>{out=(out+b).slice(-12000);const url=out.match(/http:\/\/127\.0\.0\.1:\d+\/\?token=[A-Za-z0-9_-]+/)?.[0];if(url){clearTimeout(timer);resolve(url)}}
     host.stdout.on('data',data);host.stderr.on('data',data)
     host.once('exit',()=>{clearTimeout(timer);reject(Error('boot exited '+out.slice(-1200)))})
@@ -161,8 +189,20 @@ try {
   const desktop = process.env.DSH_TEST_DEVICE === 'desktop'
   browser = await (android ? chromium : webkit).launch(!android && process.env.WEBKIT_EXECUTABLE
     ? { executablePath: process.env.WEBKIT_EXECUTABLE } : {})
-  const profile = desktop ? { viewport: { width: 1280, height: 820 } } : devices[android ? 'Pixel 7' : 'iPhone 13']
+  const profile = desktop ? { viewport: { width: 1280, height: 820 } } : { ...devices[android ? 'Pixel 7' : 'iPhone 13'],
+    ...(!android && direct ? { viewport: { width: 402, height: 874 } } : {}) }
   const page = await browser.newPage({ ...profile, locale: 'en-US' })
+  await page.addInitScript(() => {
+    // Create this observer before the host and plugin. It reads the first layout
+    // of an update, before their ResizeObserver callbacks can repair the gap.
+    const samples = []
+    let scroller
+    const probe = new ResizeObserver(() => {
+      if (scroller) samples.push(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop)
+    })
+    window.measureBeforeScrollWrites = (host, flow) => { scroller = host; probe.observe(flow) }
+    window.takeLayoutGaps = () => { probe.disconnect(); return samples }
+  })
   const activate = locator => desktop ? locator.click() : locator.tap()
   const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   page.setDefaultTimeout(12000)
@@ -300,11 +340,16 @@ try {
     ?.textContent.includes('Live thinking continued.'))
   await atTail('Expanded thought streaming')
 
-  await Promise.all([
-    page.waitForFunction(() => !!document.querySelector('[data-chat-turn="6"][data-chat-flow-kind="tool-call"]')),
-    (async () => { sendTool(); sendShort(); await late(26) })(),
-  ])
-  await atTail('New tool and delayed shorter translation')
+  if (direct) {
+    sendShort()
+    await late(26)
+  } else {
+    await Promise.all([
+      page.waitForFunction(() => !!document.querySelector('[data-chat-turn="6"][data-chat-flow-kind="tool-call"]')),
+      (async () => { sendTool(); sendShort(); await late(26) })(),
+    ])
+    await atTail('New tool and delayed shorter translation')
+  }
   if (!desktop) {
     const displaced = await liveTranslation.first().evaluate(wrapper => {
       const host = wrapper.closest('[data-conversation-scroll]')
@@ -319,7 +364,7 @@ try {
   await late(27)
   await atTail('Historical thought grows after the tool')
 
-  if (!desktop) {
+  if (!desktop && !direct) {
     const viewport = page.viewportSize()
     await page.setViewportSize({ ...viewport, height: viewport.height - 160 })
     await atTail('Viewport becomes shorter')
@@ -354,19 +399,29 @@ try {
     const before = await tail()
     assert.ok(before.gap >= 120 && !before.following, 'Native scroll must leave the tail: ' + JSON.stringify(before))
     secondStep()
-    await page.getByText('Live answer after the tool.', { exact: true }).waitFor()
+    await page.getByText(answerStart, { exact: true }).waitFor()
     await frames()
     const after = await tail()
     assert.ok(after.gap >= 120 && !after.following, 'A new reply must not drag the reader to the tail: ' + JSON.stringify(after))
     await activate(back)
     await atTail('Native back-to-bottom during streaming')
     console.log('PASS: viewport resize, ' + (android ? 'native touch swipe' : 'native PageUp scroll') + ', and return to bottom during streaming')
-  } else {
+  } else if (!direct) {
     secondStep()
-    await page.getByText('Live answer after the tool.', { exact: true }).waitFor()
+    await page.getByText(answerStart, { exact: true }).waitFor()
     await atTail('Reply starting after the tool result')
   }
-  await scroll.evaluate(host => {
+  if (direct) {
+    sendTool()
+    secondStep()
+    await page.getByText(answerStart, { exact: true }).waitFor()
+    await atTail('First Chinese paragraph')
+  }
+  await scroll.evaluate((host, direct) => {
+    const flow = host.querySelector('[data-chat-flow]')
+    if (direct) window.measureBeforeScrollWrites(host, flow)
+    const firstLine = () => Array.from(flow.querySelectorAll('[data-chat-turn="6"] div[data-streaming] p'))
+      .find(item => item.textContent === '修表的人')
     const channel = new MessageChannel()
     const samples = []
     window.stopTailRecording = () => {
@@ -385,26 +440,50 @@ try {
       const top = host.scrollTop
       const following = !!host.querySelector('[data-chat-following-tail]')
       const fold = !!host.querySelector('[data-input-fold]')
+      const line = direct ? firstLine() : undefined
+      const lineTop = line?.getBoundingClientRect().top
+      const replyHeight = line?.closest('div[data-streaming]')?.offsetHeight
+      const entry = { end, top, following, fold, lineTop, replyHeight }
       const previous = samples.at(-1)
-      if (!previous || previous.end !== end || previous.top !== top || previous.following !== following || previous.fold !== fold) {
-        samples.push({ end, top, following, fold })
-      }
+      if (!previous || Object.keys(entry).some(key => entry[key] !== previous[key])) samples.push(entry)
     }
-  })
+  }, direct)
   streamAnswer()
-  await page.getByText(/^Streaming answer paragraph 24\./).waitFor()
+  await page.getByText(answerEnd).waitFor()
   await atTail('Reply still streaming')
+  const samples = await page.evaluate(() => window.stopTailRecording())
+  if (links) {
+    const contractions = samples.slice(1).flatMap((current, i) => {
+      const previous = samples[i]
+      return previous.replyHeight - current.replyHeight > 32 ? [current.lineTop - previous.lineTop] : []
+    })
+    assert.ok(contractions.length >= 2, 'Separate incomplete links must contract when they close')
+    assert.deepEqual(contractions.filter(delta => delta > 1), [], 'Closing a link made existing prose jump down')
+  } else if (direct) {
+    const linePositions = samples.flatMap(sample => sample.lineTop === undefined ? [] : [sample.lineTop])
+    assert.ok(linePositions.length >= 5, 'Measure the same paragraph throughout the stream')
+    const backtracks = linePositions.slice(1).map((top, i) => top - linePositions[i]).filter(delta => delta > 1)
+    assert.deepEqual(backtracks, [], 'Already visible prose must not reverse direction as the answer grows')
+    const gaps = await page.evaluate(() => window.takeLayoutGaps())
+    assert.ok(gaps.length >= 5, 'Measure multiple layouts before scripted follow')
+    assert.deepEqual(gaps.filter(gap => Math.abs(gap) > 1), [], 'Pure prose left the floor before scripted follow')
+  }
   finishAnswer()
   await page.getByText(/^Answer completed with more text/).waitFor()
   await page.waitForSelector('[data-chat-turn="6"][data-chat-flow-kind="turn-tail"]', { state: 'attached' })
   await atTail('Reply and turn completed')
-  const samples = await page.evaluate(() => window.stopTailRecording())
+  if (links) await page.waitForFunction(() => {
+    const host = document.querySelector('[data-chat-turn="6"]')?.closest('[data-conversation-scroll]')
+    return host && !host.hasAttribute('data-dsh-mobile-native-tail') && !host.style.getPropertyValue('--dsh-mobile-tail-room')
+  }, undefined, { timeout: 3000 })
   const renderedHeights = new Set(samples.map(s => s.end)).size
   assert.ok(renderedHeights >= 5, 'The answer must grow in multiple rendered updates')
   const displaced = samples.filter(s => Math.abs(s.end - s.top) > 1 || !s.following)
   assert.deepEqual(displaced, [], 'Frames leaving the bottom during answer generation')
   console.log('PASS: ' + (desktop ? 'desktop ' : 'mobile ') + (android ? 'Chromium' : 'WebKit') +
-    ' — expanded thinking, concurrent tool and translation, tool result, streamed reply and turn completion; ' +
+    (links ? ' — expanded thinking and streamed Markdown link contractions; ' :
+      direct ? ' — expanded thinking and streaming Chinese prose; ' :
+      ' — expanded thinking, concurrent tool and translation, tool result, streamed reply and turn completion; ') +
     renderedHeights + ' distinct scroll ranges tracked during the reply')
 } finally {
   release()

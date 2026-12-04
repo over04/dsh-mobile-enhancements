@@ -320,6 +320,97 @@ const cases = [
     assert.ok(samples.every(offset => Math.abs(offset) <= 1), 'Offsets fighting the host per frame: ' + JSON.stringify(samples))
     await atTail(page)
   }],
+  ['纯正文换行时浏览器先贴底，上翻手势可立即释放', async page => {
+    await land(page, '#outer')
+    await page.locator('#tip').evaluate(el => {
+      el.innerHTML = '<section data-chat-flow-kind="assistant-step"><div data-streaming><p id="prose" style="height:auto;width:16em">老周低头看着那块表。</p></div></section>'
+    })
+    await atTail(page)
+    const outer = page.locator('#outer')
+    const samples = await outer.evaluate(async host => {
+      const prose = host.querySelector('#prose')
+      const gaps = []
+      for (let i = 0; i < 16; i++) {
+        await new Promise(resolve => requestAnimationFrame(() => {
+          prose.append('秒针走得很轻，每一格都像踩在薄冰上。')
+          // Read in the same callback, before a MutationObserver or ResizeObserver can issue a scroll write.
+          gaps.push(host.scrollHeight - host.clientHeight - host.scrollTop)
+          // A delayed host scroll with the previous layout's offset must not pull the tail away.
+          host.scrollTop -= 18
+          gaps.push(host.scrollHeight - host.clientHeight - host.scrollTop)
+          resolve()
+        }))
+      }
+      return gaps
+    })
+    assert.ok(samples.every(gap => Math.abs(gap) <= 1), 'Pure prose must pin in native layout, before JS: ' + samples)
+    await outer.evaluate(host => {
+      const finger = { clientX: 110, clientY: 80, target: host }
+      const touch = (type, touches) => {
+        const event = new Event(type, { bubbles: true })
+        Object.defineProperty(event, 'touches', { value: touches })
+        host.dispatchEvent(event)
+      }
+      touch('touchstart', [finger])
+      if (host.hasAttribute('data-dsh-mobile-native-tail')) throw Error('Snap must release on touchstart')
+      touch('touchmove', [{ ...finger, clientY: 220 }])
+      host.scrollTop -= 140
+      touch('touchend', [])
+    })
+    await frames(page)
+    assert.ok(await bottom(page, '#outer') >= 139)
+    await land(page, '#outer')
+    await atTail(page)
+    assert.equal(await outer.getAttribute('data-dsh-mobile-native-tail'), '')
+    await page.locator('#prose').evaluate(el => el.parentElement.removeAttribute('data-streaming'))
+    await atTail(page)
+    assert.equal(await outer.getAttribute('data-dsh-mobile-native-tail'), null)
+  }],
+  ['正文回缩时沿用原生贴底，增长和空闲逐步收回留白', async page => {
+    await land(page, '#outer')
+    await page.locator('#tip').evaluate(el => {
+      el.innerHTML = '<section data-chat-flow-kind="assistant-step"><div data-streaming>' +
+        '<p id="reply-line">已显示的正文</p><p id="reply-tail" style="height:220px">尚未闭合的长链接</p></div></section>'
+    })
+    await atTail(page)
+    const outer = page.locator('#outer')
+    const room = () => outer.evaluate(el => Number.parseFloat(el.style.getPropertyValue('--dsh-mobile-tail-room')) || 0)
+    const lineTop = () => page.locator('#reply-line').evaluate(el => el.getBoundingClientRect().top)
+    const { before, shrunk, grown } = await outer.evaluate(async host => {
+      const line = host.querySelector('#reply-line')
+      const tail = host.querySelector('#reply-tail')
+      const resize = async height => {
+        tail.style.height = height + 'px'
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        return {
+          line: line.getBoundingClientRect().top,
+          room: Number.parseFloat(host.style.getPropertyValue('--dsh-mobile-tail-room')) || 0,
+          gap: host.scrollHeight - host.clientHeight - host.scrollTop,
+        }
+      }
+      const before = line.getBoundingClientRect().top
+      return { before, shrunk: await resize(164), grown: await resize(200) }
+    })
+    assert.ok(Math.abs(shrunk.line - before) <= 1, 'Existing prose jumped when the answer contracted')
+    assert.ok(Math.abs(grown.line - before) <= 1, 'Growth should fill the reserve first: ' + JSON.stringify({ before, grown }))
+    assert.equal(shrunk.room, 56)
+    assert.equal(grown.room, 20)
+    assert.ok([shrunk, grown].every(s => Math.abs(s.gap) <= 1))
+    await page.waitForFunction(() => !document.querySelector('#outer').style.getPropertyValue('--dsh-mobile-tail-room'))
+    await atTail(page)
+    assert.ok(Math.abs(await lineTop() - before - 20) <= 1, 'At rest the tail must return to the true bottom')
+
+    await height(page, '#reply-tail', 144)
+    await atTail(page)
+    assert.equal(await room(), 56)
+    await outer.evaluate(el => {
+      el.dispatchEvent(new WheelEvent('wheel', { deltaY: -148, bubbles: true }))
+      el.scrollTop -= 148
+    })
+    await frames(page)
+    assert.equal(await room(), 0)
+    assert.ok(await bottom(page, '#outer') >= 147, 'Explicit reader movement must release the reserve')
+  }],
   ['切换会话和卸载后不继承旧的跟随状态', async page => {
     await land(page, '#outer')
     await page.locator('#flow').evaluate(flow => {
