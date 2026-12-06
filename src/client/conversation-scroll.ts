@@ -9,6 +9,7 @@ const block = 'p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, table'
 const hidden = '[hidden], [aria-hidden="true"]'
 const chatChrome = '[data-composer-seat], [data-chat-turn-spacer]'
 const nativeTail = 'data-dsh-mobile-native-tail'
+const tailSpace = 'data-dsh-mobile-tail-space'
 const tailRoom = '--dsh-mobile-tail-room'
 const streamingReply = '[data-chat-flow-kind="assistant-step"]:not([data-chat-group-part="reasoning"]) div[data-streaming]'
 const prose = ':is(' + block + '):not([data-variant="think"] *)'
@@ -18,7 +19,7 @@ const prose = ':is(' + block + '):not([data-variant="think"] *)'
 const snappingPort = conversation + '[' + nativeTail + ']'
 const tailCSS = snappingPort + ' {' +
   'scroll-snap-type: y mandatory; overflow-anchor: none; overscroll-behavior-y: none; }' +
-  snappingPort + '::after {' +
+  conversation + ':is([' + nativeTail + '], [' + tailSpace + '])::after {' +
   'content: ""; display: block; block-size: var(' + tailRoom + ', 0px); ' +
   'flex: none; scroll-snap-align: end; pointer-events: none; }'
 const structure = [conversation, process, flow, chatChrome].join(', ')
@@ -117,29 +118,39 @@ class ReplyRoom {
     this.width = width
     this.viewport = viewport
 
-    // Only the same live reply can create reserve. Growth consumes it first;
-    // resizing the viewport or switching replies must start a fresh baseline.
-    if (!sameViewport || (!comparable && reply)) return this.clear()
-    if (!reply) return false // Finish a pending release without treating final rendering as a contraction.
+    // A new baseline must not remove space under the reader synchronously.
+    // Only a change within the same live reply/viewport can create new reserve.
+    if (!sameViewport || !comparable || !reply) {
+      this.scheduleSettle()
+      return false
+    }
     const needed = Math.max(0, previousEnd - end + this.room)
     const changed = this.setRoom(Math.min(Math.floor(viewport / 4), needed, Math.max(0, this.room + shrink)))
-    if (this.room && (changed || changedSize)) {
-      this.cancelSettle()
-      this.timer = window.setTimeout(this.settle, 200)
-    } else if (!this.room) this.cancelSettle()
+    if (!this.room || changed || changedSize) this.cancelSettle()
+    this.scheduleSettle()
     return changed
   }
 
   get active() { return this.room > 0 }
 
-  reset() {
+  hold() {
+    // Invalidate the measurement but keep the extra scroll range in layout.
     this.reply = undefined
-    return this.clear()
+    this.cancelSettle()
   }
 
-  private clear() {
-    this.cancelSettle()
-    return this.setRoom(0)
+  releaseBelow(gap: number) {
+    this.hold()
+    return this.setRoom(Math.max(0, this.room - Math.floor(gap)))
+  }
+
+  reset() {
+    this.hold()
+    this.setRoom(0)
+  }
+
+  private scheduleSettle() {
+    if (this.room && !this.timer && !this.frame) this.timer = window.setTimeout(this.settle, 200)
   }
 
   private setRoom(room: number) {
@@ -147,6 +158,7 @@ class ReplyRoom {
     this.room = room
     if (room > 0) this.view.style.setProperty(tailRoom, room + 'px')
     else this.view.style.removeProperty(tailRoom)
+    this.view.toggleAttribute(tailSpace, room > 0)
     return true
   }
 
@@ -175,6 +187,7 @@ export function mountConversationScroll(media: MediaQueryList) {
   const supportsSnap = typeof CSS !== 'undefined' && CSS.supports('scroll-snap-type', 'y mandatory')
   const ports = new Map<HTMLElement, Port>()
   const observed = new Map<Element, Port>()
+  const contacts = new Set<HTMLElement>()
   let dispose: (() => void) | undefined
 
   function portFor(node: Element) {
@@ -191,6 +204,7 @@ export function mountConversationScroll(media: MediaQueryList) {
     private inputTimer = 0
     private direction?: Direction
     private touching = false
+    private touchPan = false
     private dirty = false
     private readonly replyRoom?: ReplyRoom
 
@@ -214,7 +228,7 @@ export function mountConversationScroll(media: MediaQueryList) {
     hostLanded() {
       // DSH's marker can disappear after a late scroll; only a new tail landing grants follow.
       // The native button can land during the previous gesture's momentum window.
-      if (!this.hostFollows()) return
+      if (this.touching || !this.hostFollows()) return
       if ((this.direction === 'up' || this.direction === 'either') && this.movement(position(this.view)) <= pixel) return
       this.clearInput()
       this.pinned = true
@@ -256,16 +270,21 @@ export function mountConversationScroll(media: MediaQueryList) {
     stop() {
       this.view.removeEventListener('scroll', this.scroll, true)
       this.releaseNativeTail()
+      this.replyRoom?.reset()
       for (const target of [this.view, this.content, ...this.chrome]) this.unobserve(target)
       window.cancelAnimationFrame(this.frame)
       window.clearTimeout(this.inputTimer)
     }
 
     // Keep the last input direction through native momentum; it applies only to movement in this port.
-    input(direction: Direction) {
+    input(direction: Direction, touch = false) {
       this.clearInput()
       this.direction = direction
-      if (direction !== 'down') this.releaseNativeTail()
+      this.touchPan = touch
+      if (touch || direction !== 'down') {
+        this.replyRoom?.hold()
+        this.releaseNativeTail()
+      }
       this.inputTimer = window.setTimeout(() => {
         this.clearInput()
         this.layout()
@@ -274,21 +293,29 @@ export function mountConversationScroll(media: MediaQueryList) {
 
     setTouching(touching: boolean) {
       this.touching = touching
-      if (touching) this.releaseNativeTail()
-      else this.changed()
+      if (touching) {
+        // Stop snapping before the browser starts the pan, without shrinking its range.
+        this.replyRoom?.hold()
+        this.releaseNativeTail()
+      } else this.changed()
     }
+
+    private get gestureActive() { return this.touching || this.touchPan }
 
     private releaseNativeTail() {
       const snapped = this.view.hasAttribute(nativeTail)
       if (snapped) this.view.removeAttribute(nativeTail)
-      this.replyRoom?.reset()
       return snapped
     }
 
     private syncNativeTail(current: ReturnType<typeof position>) {
       if (!this.replyRoom) return false
-      if (!this.pinned || this.touching || this.direction === 'up' || this.direction === 'either'
-        || this.content.hasAttribute('data-input-fold')) return this.releaseNativeTail()
+      if (this.gestureActive) return this.releaseNativeTail()
+      if (!this.pinned || this.direction === 'up' || this.direction === 'either') {
+        const released = this.releaseNativeTail()
+        const shrank = this.replyRoom.releaseBelow(current.end - current.top)
+        return released || shrank
+      }
       const replies = this.content.querySelectorAll<HTMLElement>(streamingReply)
       let reply: HTMLElement | undefined
       for (let i = replies.length - 1; i >= 0; i--) {
@@ -306,6 +333,7 @@ export function mountConversationScroll(media: MediaQueryList) {
       window.clearTimeout(this.inputTimer)
       this.inputTimer = 0
       this.direction = undefined
+      this.touchPan = false
     }
 
     changed() {
@@ -331,7 +359,7 @@ export function mountConversationScroll(media: MediaQueryList) {
     private acceptMovement(current: ReturnType<typeof position>) {
       this.pinned = this.atBottom(current)
       if (this.pinned) this.clearInput()
-      else if (this.direction) this.input(this.direction)
+      else if (this.direction) this.input(this.direction, this.touchPan)
       this.sample(this.syncNativeTail(current) ? position(this.view) : current)
     }
 
@@ -339,6 +367,7 @@ export function mountConversationScroll(media: MediaQueryList) {
       // DSH animates scrollTop and the trailing spacer together during a coordinated fold.
       // The temporary floor is not the landing; writing to it would fight each animation frame.
       if (this.view.matches(process) || !this.content.hasAttribute('data-input-fold')) return false
+      this.replyRoom?.hold()
       this.sample(this.releaseNativeTail() ? position(this.view) : current)
       return true
     }
@@ -350,9 +379,11 @@ export function mountConversationScroll(media: MediaQueryList) {
       const reflow = this.dirty || current.end !== this.last.end
       if (this.readerMoved(current)) { this.acceptMovement(current); return }
       if (this.yieldToHostFold(current)) return
-      if (delta > pixel && this.atBottom(current)) {
-        // A landing from the host's "return to bottom" button.
+      if (!this.touching && delta > pixel && this.atBottom(current)) {
+        // A real landing (including the host button) ends any prior momentum.
         this.acceptMovement(current)
+      } else if (this.gestureActive) {
+        this.sample(current)
       } else if (this.pinned || reflow) {
         // A focus or host scroll can arrive after the layout observers have settled. A scroll
         // event by itself must not cancel an active follow, even if the scroll range is unchanged.
@@ -367,6 +398,7 @@ export function mountConversationScroll(media: MediaQueryList) {
       let current = position(this.view)
       if (this.readerMoved(current)) { this.acceptMovement(current); return }
       if (this.yieldToHostFold(current)) return
+      if (this.gestureActive) { this.sample(current); return }
       if (this.syncNativeTail(current)) current = position(this.view)
       if (this.view.hasAttribute(nativeTail)) {
         // Keep a single scroll owner throughout streaming. Do not issue a JS
@@ -409,6 +441,8 @@ export function mountConversationScroll(media: MediaQueryList) {
       if (previous?.content === content) { previous.updateChrome(extra); return }
       previous?.stop()
       const port = new Port(view, content, extra)
+      // A flow replacement must not give a new controller the scroll during the same touch.
+      if (contacts.has(view)) port.setTouching(true)
       ports.set(view, port)
       started.push(port)
     }
@@ -461,32 +495,39 @@ export function mountConversationScroll(media: MediaQueryList) {
       if (!isElement(node)) return
       const port = portFor(node)
       port?.input(direction)
-      // A pan can chain from the capped thought into the enclosing conversation.
       const outer = node.closest<HTMLElement>(conversation)
       if (outer && outer !== port?.view) ports.get(outer)?.input(direction)
     }
     let start: Touch | undefined
-    let contact: Port | undefined
+    const releaseContacts = () => {
+      for (const view of contacts) ports.get(view)?.setTouching(false)
+      contacts.clear()
+    }
     const touchStart = (event: TouchEvent) => {
       start = event.touches.length === 1 ? event.touches[0] : undefined
-      // Release snap on contact, before Safari chooses where the native gesture can land.
-      if (contact || !isElement(event.target)) return
+      if (!start) return
+      // The previous touch target may have been detached before touchend reached document.
+      releaseContacts()
+      if (!isElement(event.target)) return
+      const port = portFor(event.target)
       const outer = event.target.closest<HTMLElement>(conversation)
-      contact = outer ? ports.get(outer) : undefined
-      contact?.setTouching(true)
+      if (port) contacts.add(port.view)
+      if (outer && ports.has(outer)) contacts.add(outer)
+      for (const view of contacts) ports.get(view)?.setTouching(true)
     }
     const touchEnd = (event: TouchEvent) => {
       start = undefined
-      if (event.touches.length) return
-      contact?.setTouching(false)
-      contact = undefined
+      if (!event.touches.length) releaseContacts()
     }
     const touchMove = (event: TouchEvent) => {
       if (!start || event.touches.length !== 1) return
       const touch = event.touches[0]
       const dy = touch.clientY - start.clientY
       if (Math.abs(dy) > Math.max(4, Math.abs(touch.clientX - start.clientX))) {
-        onInput(start.target, dy > 0 ? 'up' : 'down')
+        // A pan can chain from the capped thought to the outer view. Use the contacted
+        // scrollports rather than the original target, which rendering can replace.
+        const direction = dy > 0 ? 'up' : 'down'
+        for (const view of contacts) ports.get(view)?.input(direction, true)
         start = touch
       }
     }
@@ -519,6 +560,7 @@ export function mountConversationScroll(media: MediaQueryList) {
       listeners.abort()
       for (const port of ports.values()) port.stop()
       ports.clear()
+      contacts.clear()
       style.remove()
     }
   }

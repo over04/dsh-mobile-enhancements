@@ -403,13 +403,197 @@ const cases = [
     await height(page, '#reply-tail', 144)
     await atTail(page)
     assert.equal(await room(), 56)
-    await outer.evaluate(el => {
+    const beforeMove = await outer.evaluate(el => {
+      const top = el.scrollTop
       el.dispatchEvent(new WheelEvent('wheel', { deltaY: -148, bubbles: true }))
-      el.scrollTop -= 148
+      el.scrollTop = top - 148
+      return top
     })
     await frames(page)
     assert.equal(await room(), 0)
-    assert.ok(await bottom(page, '#outer') >= 147, 'Explicit reader movement must release the reserve')
+    const afterMove = await outer.evaluate(el => el.scrollTop)
+    assert.ok(Math.abs(beforeMove - afterMove - 148) <= 1, 'Releasing reserve must not add extra motion to the wheel input')
+  }],
+  ['流式留白期间按住屏幕，正文不跳且留白不会在指下回收', async page => {
+    await land(page, '#outer')
+    await page.locator('#tip').evaluate(el => {
+      el.innerHTML = '<section data-chat-flow-kind="assistant-step"><div data-streaming>' +
+        '<p id="reply-line">已经显示的正文</p><p id="reply-tail" style="height:220px">未闭合的长链接</p></div></section>'
+    })
+    await atTail(page)
+    const outer = page.locator('#outer')
+    const read = await outer.evaluate(async host => {
+      const line = host.querySelector('#reply-line')
+      const sample = () => ({
+        top: host.scrollTop,
+        line: line.getBoundingClientRect().top,
+        room: Number.parseFloat(host.style.getPropertyValue('--dsh-mobile-tail-room')) || 0,
+      })
+      const dispatch = (type, touches) => {
+        const event = new Event(type, { bubbles: true })
+        Object.defineProperty(event, 'touches', { value: touches })
+        line.dispatchEvent(event)
+      }
+      host.querySelector('#reply-tail').style.height = '164px'
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      const before = sample()
+      dispatch('touchstart', [{ clientX: 100, clientY: 80, target: line }])
+      const pressed = sample()
+      // Cross both the idle delay and the reserve animation while the finger stays still.
+      await new Promise(resolve => setTimeout(resolve, 420))
+      const held = sample()
+      dispatch('touchend', [])
+      return { before, pressed, held, released: sample() }
+    })
+    assert.equal(read.before.room, 56, 'The reply must already have visible reserve')
+    assert.deepEqual(read.pressed, read.before, 'Touch contact must not clamp the transcript')
+    assert.deepEqual(read.held, read.before, 'Reserve must not settle while pressed')
+    assert.deepEqual(read.released, read.before, 'Touchend must not drop the reserve either')
+    await page.waitForFunction(() => !document.querySelector('#outer').style.getPropertyValue('--dsh-mobile-tail-room'))
+    await atTail(page)
+  }],
+  ['手指按住时不补写外层或思考区滚动，浅滑松手后保留阅读行', async page => {
+    await land(page, '#outer')
+    const outer = page.locator('#outer')
+    const result = await outer.evaluate(async host => {
+      const inner = host.querySelector('#inner')
+      const tip = host.querySelector('#tip')
+      const next = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      const dispatch = (target, type, touches) => {
+        const event = new Event(type, { bubbles: true })
+        Object.defineProperty(event, 'touches', { value: touches })
+        target.dispatchEvent(event)
+      }
+      const room = () => Number.parseFloat(host.style.getPropertyValue('--dsh-mobile-tail-room')) || 0
+      const gap = () => host.scrollHeight - host.clientHeight - host.scrollTop
+      const writes = []
+      for (const port of [host, inner]) {
+        const scrollTo = port.scrollTo
+        port.scrollTo = function (...args) { writes.push(this.id); return scrollTo.apply(this, args) }
+      }
+      inner.scrollTop = inner.scrollHeight
+      await next()
+      const innerFinger = { clientX: 100, clientY: 80, target: inner }
+      dispatch(inner, 'touchstart', [innerFinger])
+      inner.querySelector('#inner-19').style.height = '104px'
+      tip.style.height = '80px'
+      await next()
+      const nestedWrites = writes.splice(0)
+      dispatch(inner, 'touchcancel', [])
+      tip.style.removeProperty('height')
+      await next()
+      writes.length = 0
+      tip.innerHTML = '<section data-chat-flow-kind="assistant-step"><div data-streaming>' +
+        '<p id="reply-line">正在阅读的正文</p><p id="reply-tail" style="height:220px">未闭合的长链接</p></div></section>'
+      await next()
+      const line = tip.querySelector('#reply-line')
+      const tail = tip.querySelector('#reply-tail')
+      tail.style.height = '164px'
+      await next()
+      const beforeGap = gap()
+      const beforeRoom = room()
+      dispatch(line, 'touchstart', [{ clientX: 100, clientY: 80, target: line }])
+      dispatch(line, 'touchmove', [{ clientX: 100, clientY: 100, target: line }])
+      host.scrollTop -= 20
+      await next()
+      const dragged = line.getBoundingClientRect().top
+      const dragWrites = writes.splice(0)
+      dispatch(line, 'touchend', [])
+      // Let the existing momentum window expire; the unread portion of the reserve
+      // can leave, but only if removing it will not clamp the reader's offset.
+      await new Promise(resolve => setTimeout(resolve, 260))
+      return { nestedWrites, dragWrites, dragged, line: line.getBoundingClientRect().top,
+        beforeGap, beforeRoom, kept: room(), gap: gap() }
+    })
+    assert.deepEqual(result.nestedWrites, [], 'Reflow must not fight a finger in either nested port')
+    assert.deepEqual(result.dragWrites, [], 'The touch gesture must own the transcript offset')
+    assert.ok(Math.abs(result.beforeGap) <= 1 && result.beforeRoom === 56, JSON.stringify(result))
+    assert.ok(Math.abs(result.line - result.dragged) <= 1, 'The reading line moved after releasing the gesture: ' + JSON.stringify(result))
+    assert.equal(result.kept, 36, 'Only excess reserve below the reader may be removed')
+    assert.equal(result.gap, 0)
+    // More content after a shallow drag must not mistake the retained edge for user follow.
+    await height(page, '#reply-tail', 210)
+    await frames(page)
+    assert.ok(await bottom(page, '#outer') >= 9)
+    const afterGrowth = await outer.locator('#reply-line').evaluate(el => el.getBoundingClientRect().top)
+    assert.ok(Math.abs(afterGrowth - result.dragged) <= 1)
+  }],
+  ['高频组合：流式/工具/翻译/媒体/输入栏/视口与快速换向、惯性和停读', async page => {
+    await land(page, '#outer', '#reader')
+    const outer = page.locator('#outer')
+    const moving = await outer.evaluate(async host => {
+      const oldText = host.querySelector('#old-text')
+      const tip = host.querySelector('#tip')
+      const input = host.querySelector('#composer')
+      const disclosure = host.querySelector('.disclosure')
+      const edits = [
+        ['正文未闭合 Markdown', () => { tip.innerHTML = '<p style="height:250px">streaming text</p>' }],
+        ['工具调用替换为结果', () => { tip.innerHTML = '<pre style="height:90px">tool result</pre>' }],
+        ['上方译文回填 + 下方正文生成 + 工具结果到达', () => {
+          oldText.style.height = '300px'
+          tip.innerHTML = '<pre>tool result</pre><p style="height:290px">new streaming text</p>'
+        }],
+        ['思考区展开', () => { disclosure.hidden = false }],
+        ['软键盘等效压缩视口、输入栏长高', () => { host.style.height = '225px'; input.style.height = '95px' }],
+        ['原处异步图片/表格尺寸更新', () => { tip.innerHTML = '<div style="height:430px">loaded media</div>' }],
+        ['工具输出折叠、视口恢复', () => { tip.innerHTML = '<pre>collapsed output</pre>'; host.style.height = '280px' }],
+        ['后续译文更短、输入栏重挂载', () => { oldText.style.height = '140px'; input.replaceWith(input.cloneNode()) }],
+      ]
+      const writes = []
+      const scrollTo = host.scrollTo
+      host.scrollTo = function (...args) { writes.push(args); return scrollTo.apply(this, args) }
+      let y = 80
+      const touch = (type, dy = 0) => {
+        y += dy
+        const event = new Event(type, { bubbles: true })
+        Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : [{ clientX: 100, clientY: y, target: host }] })
+        host.dispatchEvent(event)
+      }
+      // Capture the first post-layout task for each edit, not just the final settled offset.
+      const frame = run => new Promise(resolve => requestAnimationFrame(() => {
+        const channel = new MessageChannel()
+        const result = run()
+        channel.port1.onmessage = () => {
+          channel.port1.close()
+          channel.port2.close()
+          resolve({ ...result, applied: host.scrollTop, writes: writes.splice(0).length })
+        }
+        channel.port2.postMessage(null)
+      }))
+      touch('touchstart')
+      const trace = []
+      for (let i = 0; i < edits.length; i++) {
+        const [name, edit] = edits[i]
+        trace.push(await frame(() => {
+          const dy = [20, -12, 28, -10, 23, 17, 13, 10][i]
+          if (i === 5) touch('touchend') // Continued native motion after touch release.
+          if (i < 5) touch('touchmove', dy)
+          const expected = host.scrollTop - dy
+          host.scrollTop = expected
+          edit()
+          return { name, expected }
+        }))
+      }
+      return trace
+    })
+    assert.deepEqual(moving.filter(s => s.writes || Math.abs(s.expected - s.applied) > 1), [], JSON.stringify(moving))
+
+    await land(page, '#outer', '#reader')
+    const before = await y(page, '#outer', '#reader')
+    for (let i = 0; i < 12; i++) {
+      await outer.evaluate((host, i) => {
+        host.querySelector('#old-text').style.height = (i % 2 ? 295 : 110) + 'px'
+        host.querySelector('#tip').innerHTML = i % 2 ? '<pre style="height:260px">Result</pre>' : '<p>Writing</p>'
+        host.querySelector('.disclosure').hidden = i % 3 === 0
+        host.querySelector('#composer').style.height = (i % 2 ? 27 : 80) + 'px'
+      }, i)
+      await frames(page)
+      const offset = await y(page, '#outer', '#reader')
+      assert.ok(Math.abs(offset - before) <= 1, 'Parked reader moved on mixed update ' + i + ': ' + [before, offset])
+    }
+    await land(page, '#outer')
+    await height(page, '#old-text', 340)
+    await atTail(page)
   }],
   ['切换会话和卸载后不继承旧的跟随状态', async page => {
     await land(page, '#outer')
@@ -428,6 +612,53 @@ const cases = [
     await height(page, '#old-text', 480)
     await frames(page)
     assert.ok(await bottom(page, '#outer') >= 175)
+  }],
+  ['按住时会话内容重挂载，新滚动控制器继续等手势结束', async page => {
+    await land(page, '#outer')
+    const trace = await page.locator('#outer').evaluate(async host => {
+      const next = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      const touch = (type, touches) => {
+        const event = new Event(type, { bubbles: true })
+        Object.defineProperty(event, 'touches', { value: touches })
+        host.dispatchEvent(event)
+      }
+      const before = host.scrollTop
+      touch('touchstart', [{ clientX: 100, clientY: 80, target: host }])
+      const flow = host.querySelector('#flow')
+      flow.replaceWith(flow.cloneNode(true))
+      await next()
+      host.querySelector('#tip').innerHTML = '<div style="height:200px">New output during remount</div>'
+      await next()
+      const pressed = host.scrollTop
+      touch('touchend', [])
+      return { before, pressed }
+    })
+    assert.equal(trace.pressed, trace.before, 'A newly bound controller must not take control mid-gesture')
+    await atTail(page)
+  }],
+  ['触点 DOM 更新后仍能认出上滑，不会在松手后又吸回底部', async page => {
+    await land(page, '#outer')
+    await page.locator('#outer').evaluate(async host => {
+      const target = host.querySelector('#disclosure')
+      const finger = { clientX: 100, clientY: 80, target }
+      const dispatch = (type, touches, element = host) => {
+        const event = new Event(type, { bubbles: true })
+        Object.defineProperty(event, 'touches', { value: touches })
+        element.dispatchEvent(event)
+      }
+      dispatch('touchstart', [finger], target)
+      target.replaceWith(target.cloneNode(true))
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      dispatch('touchmove', [{ ...finger, clientY: 150 }])
+      host.scrollTop -= 130
+      dispatch('touchend', [])
+    })
+    await frames(page)
+    await height(page, '#tip', 170)
+    await page.waitForFunction(() => {
+      const host = document.querySelector('#outer')
+      return host.scrollHeight - host.clientHeight - host.scrollTop >= 290
+    }, undefined, { timeout: 1000 })
   }],
   ['窄窗口桌面保持宿主原有行为', async page => {
     await land(page, '#outer')

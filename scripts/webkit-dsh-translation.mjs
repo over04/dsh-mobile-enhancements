@@ -55,12 +55,18 @@ let modelRequests = 0
 const { promise: thinkingMore, resolve: sendThinkingMore } = Promise.withResolvers()
 const { promise: answerStream, resolve: streamAnswer } = Promise.withResolvers()
 const { promise: answerComplete, resolve: finishAnswer } = Promise.withResolvers()
+const { promise: answerContinuation, resolve: continueAnswer } = Promise.withResolvers()
+const { promise: secondRequest, resolve: reachedSecondRequest } = Promise.withResolvers()
 const { promise: toolReady, resolve: sendTool } = Promise.withResolvers()
 const { promise: shortTranslation, resolve: sendShort } = Promise.withResolvers()
 const { promise: longTranslation, resolve: sendLong } = Promise.withResolvers()
 const { promise: followingStep, resolve: secondStep } = Promise.withResolvers()
 const links = process.env.DSH_TEST_DIRECT_REPLY === 'links'
 const direct = links || process.env.DSH_TEST_DIRECT_REPLY === '1'
+const gestureMatrix = process.env.DSH_TEST_GESTURES === '1'
+if (gestureMatrix && (direct || process.env.DSH_TEST_BROWSER !== 'chromium' || process.env.DSH_TEST_DEVICE === 'desktop')) {
+  throw Error('Gesture combinations require the Chromium mobile tool-and-reply fixture')
+}
 const answerStart = direct ? '修表的人' : 'Live answer after the tool.'
 const answerEnd = direct ? '老周把表推回到她面前。' : 'Streaming answer paragraph 24.'
 const paragraphs = [
@@ -90,6 +96,7 @@ const translator=createServer(async (req,res)=>{
   const body = JSON.parse(Buffer.concat(chunks).toString())
   if (req.url === '/v1/messages') {
     const step = ++modelRequests
+    if (step === 2) reachedSecondRequest()
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const emit = (type, fields = {}) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n')
     emit('message_start', { message: { id: 'msg_' + step, type: 'message', role: 'assistant', model: body.model,
@@ -99,8 +106,9 @@ const translator=createServer(async (req,res)=>{
       emit('content_block_start', { index, content_block: { type: 'text', text: '' } })
       emit('content_block_delta', { index, delta: { type: 'text_delta', text: answerStart } })
       await answerStream
-      for (const text of proseChunks) {
+      for (const [i, text] of proseChunks.entries()) {
         emit('content_block_delta', { index, delta: { type: 'text_delta', text } })
+        if (gestureMatrix && i === 7) await answerContinuation
         await delay(links ? 75 : direct ? 22 : 45)
       }
       await answerComplete
@@ -231,7 +239,7 @@ try {
   const trans=page.locator('[data-cot-translation="true"]')
   await trans.first().waitFor()
   await page.waitForFunction(()=>document.querySelector('[data-cot-translation]')?.textContent.includes('Reasoning fragment 12'))
-  if (!desktop) {
+  if (!desktop && !gestureMatrix) {
     const withoutNativeAnchoring = await page.addStyleTag({content:'[data-conversation-scroll], [data-step-process-body] { overflow-anchor: none !important; }'})
     const state=()=>page.evaluate(()=>{
       const root=document.querySelector('[data-cot-translation]')
@@ -242,19 +250,28 @@ try {
       const clip=port.getBoundingClientRect()
       return {anchor:anchor.getBoundingClientRect().top-clip.top, top:port.scrollTop, outer:outer.scrollTop, inner:port===inner}
     })
-    await page.evaluate(()=>{
-      const root=document.querySelector('[data-cot-translation]')
-      const anchor=[...root.querySelectorAll('p')].find(p=>p.textContent.startsWith('Reasoning fragment 12.'))
-      const inner=root.closest('[data-step-process-body]')
-      const outer=root.closest('[data-conversation-scroll]')
-      const port=inner&&inner.clientHeight<inner.scrollHeight&&getComputedStyle(inner).overflowY==='auto'?inner:outer
-      // A jump to historical reasoning supplies navigation intent; scrollIntoView alone does not.
-      outer.dispatchEvent(new Event('beforematch', { bubbles: true }))
-      anchor.scrollIntoView({block:'center'})
-      port.scrollTop += anchor.getBoundingClientRect().top-port.getBoundingClientRect().top-15
+    await page.waitForFunction(() => {
+      const root = document.querySelector('[data-cot-translation]')
+      const inner = root?.closest('[data-step-process-body]')
+      return inner && inner.clientHeight > 0 && inner.clientHeight < inner.scrollHeight &&
+        getComputedStyle(inner).overflowY === 'auto' && !root.closest('[data-chat-motion="reveal"], [data-chat-motion="collapse"]')
+    })
+    await trans.first().evaluate(root => {
+      const anchor = [...root.querySelectorAll('p')].find(p => p.textContent.startsWith('Reasoning fragment 12.'))
+      const inner = root.closest('[data-step-process-body]')
+      const outer = root.closest('[data-conversation-scroll]')
+      // Place both scrollports deterministically; scrollIntoView can align a hidden ancestor or animate.
+      anchor.dispatchEvent(new Event('beforematch', { bubbles: true }))
+      const outerTop = outer.getBoundingClientRect().top
+      outer.scrollTo({ top: outer.scrollTop + inner.getBoundingClientRect().top - outerTop - 50, behavior: 'instant' })
+      const innerTop = inner.getBoundingClientRect().top
+      const clip = Math.max(innerTop, outerTop, window.visualViewport?.offsetTop ?? 0)
+      inner.scrollTo({ top: inner.scrollTop + anchor.getBoundingClientRect().top - clip - 15, behavior: 'instant' })
     })
     await frames()
     const before=await state()
+    assert.ok(before.top > 0 && before.anchor >= 0 && before.anchor <= 90,
+      'The reading fixture must start on visible text: ' + JSON.stringify(before))
     const verify = async label => {
       await frames()
       const after = await state()
@@ -323,6 +340,7 @@ try {
   await page.waitForSelector('[data-chat-following-tail]', { state: 'attached' })
   const scroll = page.locator('[data-conversation-scroll]').filter({ has: page.locator('[data-chat-turn="6"]') }).first()
   const tail = () => scroll.evaluate(host => ({
+    top: host.scrollTop,
     gap: host.scrollHeight - host.clientHeight - host.scrollTop,
     following: !!host.querySelector('[data-chat-following-tail]'),
   }))
@@ -333,6 +351,55 @@ try {
       samples.push(await tail())
     }
     assert.ok(samples.every(s => Math.abs(s.gap) <= 1 && s.following), label + ': ' + JSON.stringify(samples))
+  }
+  const back = page.getByRole('button', { name: 'Back to bottom', exact: true })
+  async function swipeDuring(label, update, reversals = false) {
+    const { x, y, distance } = await scroll.evaluate(el => {
+      const { left, top, width, height } = el.getBoundingClientRect()
+      return { x: Math.round(left + width * .5), y: Math.round(top + height * .26), distance: Math.round(height * .42) }
+    })
+    const pointer = await page.context().newCDPSession(page)
+    const trace = []
+    let pendingUpdate
+    const send = (type, dy = 0) => pointer.send('Input.dispatchTouchEvent', {
+      type, touchPoints: type === 'touchEnd' ? [] : [{ x, y: y + Math.round(distance * dy) }],
+    })
+    try {
+      await send('touchStart')
+      const path = reversals ? [.16, .29, .21, .43, .35, .61, .55, .77, .69, 1] : [.1, .2, .3, .4, .5, .6, .7, .8, .9, 1]
+      for (const [i, dy] of path.entries()) {
+        // Demand at least one more upward move after the overlapping events reached
+        // the DOM. They must not be released or asserted after the pan has ended.
+        if (i === path.length - 1) {
+          const result = await pendingUpdate
+          if (result?.error) throw result.error
+        }
+        await send('touchMove', dy)
+        if (i === 3) pendingUpdate = Promise.resolve().then(update).then(() => ({}), error => ({ error }))
+        await frames()
+        trace.push({ dy, ...await tail() })
+      }
+      trace.push({ dy: path.at(-1), ...await tail() })
+    } finally {
+      try { await send('touchEnd') } finally { await pointer.detach() }
+    }
+    // The host's follow indicator can lag the native scroll; the frame's visible offset
+    // is what tells us whether it actually bounced back while the finger was down.
+    assert.ok(trace[3].gap >= 24 && trace.slice(3).every(s => s.gap > 1) && !trace.at(-1).following,
+      label + ': ' + JSON.stringify(trace))
+    if (reversals) {
+      const jumps = trace.slice(1).filter((s, i) => {
+        const last = trace[i]
+        return Math.abs(s.top - last.top) > Math.abs(s.dy - last.dy) * distance + 24
+      })
+      assert.deepEqual(jumps, [], label + ' — an offset changed faster than the finger: ' + JSON.stringify(trace))
+    }
+    await back.waitFor()
+    await frames()
+    assert.ok((await tail()).gap >= 120, label + ' must leave the reader above the tail')
+    await activate(back)
+    await atTail(label + ' — explicit return')
+    console.log('PASS: ' + label + '; ' + trace.length + ' samples during trusted touch input')
   }
   const late = n => page.waitForFunction(n => document.querySelector('[data-chat-turn="6"] [data-cot-translation]')
     ?.textContent.includes('片段 ' + n + '：'), n)
@@ -346,10 +413,19 @@ try {
     sendShort()
     await late(26)
   } else {
-    await Promise.all([
-      page.waitForFunction(() => !!document.querySelector('[data-chat-turn="6"][data-chat-flow-kind="tool-call"]')),
-      (async () => { sendTool(); sendShort(); await late(26) })(),
-    ])
+    const toolAndTranslation = async () => {
+      await Promise.all([
+        page.waitForFunction(() => !!document.querySelector('[data-chat-turn="6"][data-chat-flow-kind="tool-call"]')),
+        (async () => { sendTool(); sendShort(); await late(26) })(),
+      ])
+    }
+    if (gestureMatrix) {
+      await swipeDuring('Upward swipe during tool call, result and translation', async () => {
+        await toolAndTranslation()
+        await Promise.race([secondRequest, delay(8000, undefined, { ref: false }).then(() => { throw Error('The tool did not finish during the swipe') })])
+        await frames()
+      })
+    } else await toolAndTranslation()
     await atTail('New tool and delayed shorter translation')
   }
   if (!desktop) {
@@ -362,9 +438,11 @@ try {
     assert.ok(displaced >= 100, 'The browser must first displace the transcript: ' + displaced)
     await atTail('An unsolicited scroll into the expanded thought does not release the tail')
   }
-  sendLong()
-  await late(27)
-  await atTail('Historical thought grows after the tool')
+  if (!gestureMatrix) {
+    sendLong()
+    await late(27)
+    await atTail('Historical thought grows after the tool')
+  }
 
   if (!desktop && !direct) {
     const viewport = page.viewportSize()
@@ -390,11 +468,13 @@ try {
         await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
       } finally { await session.detach() }
     } else {
-      // The WebKit driver provides taps but does not expose swipe/wheel in mobile mode.
-      await scroll.evaluate(el => { el.tabIndex = -1; el.focus({ preventScroll: true }) })
-      await page.keyboard.press('PageUp')
+      // Mobile WebKit automation has no trusted swipe. Drive an explicit intent and a
+      // deterministic layout scroll here; Chromium independently exercises the native pan.
+      await scroll.evaluate(el => {
+        el.dispatchEvent(new WheelEvent('wheel', { deltaY: -180, bubbles: true }))
+        el.scrollTo({ top: el.scrollTop - 180, behavior: 'instant' })
+      })
     }
-    const back = page.getByRole('button', { name: 'Back to bottom', exact: true })
     await back.waitFor().catch(async error => {
       throw new Error('Browser input did not leave the bottom: ' + JSON.stringify(await tail()), { cause: error })
     })
@@ -407,7 +487,7 @@ try {
     assert.ok(after.gap >= 120 && !after.following, 'A new reply must not drag the reader to the tail: ' + JSON.stringify(after))
     await activate(back)
     await atTail('Native back-to-bottom during streaming')
-    console.log('PASS: viewport resize, ' + (android ? 'native touch swipe' : 'native PageUp scroll') + ', and return to bottom during streaming')
+    console.log('PASS: viewport resize, ' + (android ? 'native touch swipe' : 'WebKit scroll fixture') + ', and return to bottom during streaming')
   } else if (!direct) {
     secondStep()
     await page.getByText(answerStart, { exact: true }).waitFor()
@@ -418,6 +498,14 @@ try {
     secondStep()
     await page.getByText(answerStart, { exact: true }).waitFor()
     await atTail('First Chinese paragraph')
+  }
+  if (gestureMatrix) {
+    await swipeDuring('Rapid reversals during reply streaming and translation', async () => {
+      streamAnswer()
+      await page.getByText(/^Streaming answer paragraph 2\./).waitFor()
+      sendLong()
+      await Promise.all([late(27), page.getByText(/^Streaming answer paragraph 5\./).waitFor()])
+    }, true)
   }
   await scroll.evaluate((host, direct) => {
     const flow = host.querySelector('[data-chat-flow]')
@@ -451,6 +539,7 @@ try {
     }
   }, direct)
   streamAnswer()
+  continueAnswer()
   await page.getByText(answerEnd).waitFor()
   await atTail('Reply still streaming')
   const samples = await page.evaluate(() => window.stopTailRecording())
@@ -491,6 +580,7 @@ try {
   release()
   sendThinkingMore()
   streamAnswer()
+  continueAnswer()
   finishAnswer()
   sendTool()
   sendShort()
