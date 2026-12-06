@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { chromium, devices, webkit } from 'playwright-core'
+import { mobileChatMatrix } from './mobile-chat-matrix.mjs'
 
 const client = await readFile(process.env.DSH_TEST_CLIENT ?? new URL('../lib/client.js', import.meta.url), 'utf8')
 const android = process.env.DSH_TEST_BROWSER === 'chromium'
@@ -670,11 +671,14 @@ const cases = [
 
 try {
   const failures = []
-  for (const [label, run, touch] of cases) {
+  const matrix = mobileChatMatrix({ land, atTail, y })
+  const tests = process.argv.includes('--phone-chat-only') ? matrix : [...cases, ...matrix]
+  for (const [label, run, touch] of tests) {
     const page = await setup(touch)
     try { await run(page); console.log('PASS: ' + label) }
     catch (error) { failures.push(new Error(label + ': ' + error.message, { cause: error })) }
     finally { await page.close() }
   }
   if (failures.length) throw new AggregateError(failures, '会话滚动布局回归失败')
+  console.log(tests.length + ' cases passed (' + (android ? 'Chromium' : 'WebKit') + ')')
 } finally { await browser.close() }

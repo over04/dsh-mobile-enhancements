@@ -6,6 +6,13 @@
 - **专项回归**：[触屏交互](../scripts/webkit-mobile.mjs)和[宿主流式与译文滚动](../scripts/webkit-dsh-translation.mjs)通过共享测试台运行。Chromium 移动配置的 `DSH_TEST_GESTURES=1` 模式用浏览器触摸输入把滑动、工具调用与结果、译文回填和正文生成叠起来；移动 WebKit 用确定性的滚动夹具。设备配置属于模拟。
 - **逐帧压力测试**：[滚动组合夹具](../scripts/webkit-translation.mjs)可用 `node scripts/webkit-translation.mjs` 跑 WebKit，或带 `DSH_TEST_BROWSER=chromium` 跑 Chromium。覆盖快速换向、余势、停读、触点与会话重挂载、异步内容和布局变化。
 
+手机单聊天页矩阵（只测当前聊天页，8 类组合更新 × 8 种滚动状态；键盘和地址栏用等效尺寸变化）：
+
+```sh
+node scripts/webkit-translation.mjs --phone-chat-only
+DSH_TEST_BROWSER=chromium node scripts/webkit-translation.mjs --phone-chat-only
+```
+
 宿主手势组合（共享测试台会过滤外部环境变量，测试模式在 Node 内设置）：
 
 ```sh
