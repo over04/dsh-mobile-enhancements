@@ -138,7 +138,14 @@
       "version": "0.1.1-dev.22",
       "source": "211330fba1714017fe5f6dc40d42ee7a64c84c6c",
       "commit": "1c7f466c10b6df1147fbf01086c5b474cfc31d64",
+      "channel": "dev",
       "publishedAt": 1797869163
+    },
+    {
+      "version": "0.1.1-dev.23",
+      "source": "7591ebab4ffdf3661364092a01671f2f4c0f3a81",
+      "commit": "137f719e158eef087e70819b9dec0ebc93e2168d",
+      "publishedAt": 1798172545
     }
   ]
 }
