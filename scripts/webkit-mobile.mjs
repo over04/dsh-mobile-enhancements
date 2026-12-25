@@ -70,7 +70,8 @@ try {
   browser = await webkit.launch(process.env.WEBKIT_EXECUTABLE ? { executablePath: resolve(process.env.WEBKIT_EXECUTABLE) } : {})
   const chinese = process.env.DSH_WEB_LOCALE === 'zh-CN'
   const page = await browser.newPage({
-    ...devices['iPhone 13'], ...(chinese ? { locale: 'zh-CN', viewport: { width: 390, height: 526 } } : {}),
+    ...devices['iPhone 13'], locale: chinese ? 'zh-CN' : 'en-US',
+    ...(chinese ? { viewport: { width: 390, height: 526 } } : {}),
     defaultTimeout: 15_000,
   })
   const renderErrors = []
