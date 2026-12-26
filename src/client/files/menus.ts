@@ -4,6 +4,13 @@ import type { ContextMenus, Inserted, MenuTarget, Point, SidebarRight } from '..
 
 type FileEntry = { anchor: HTMLElement; kind: 'file' | 'directory'; path: string; primary: HTMLButtonElement | null }
 
+function dispatchContextMenu(target: HTMLElement, point: Point) {
+  return !target.dispatchEvent(new MouseEvent('contextmenu', {
+    bubbles: true, cancelable: true, composed: true, button: 2,
+    clientX: point.x, clientY: point.y,
+  }))
+}
+
 export function createFileMenus(sidebarRight: SidebarRight, inserted: Inserted) {
   let stopBetterMenu: (() => void) | null = null
   let nativeMenus: ContextMenus | undefined
@@ -89,16 +96,24 @@ export function createFileMenus(sidebarRight: SidebarRight, inserted: Inserted) 
   }
 
   function openFileMenu(file: FileEntry, point: Point) {
+    const kinds = nativeMenus?.registeredKinds?.getSnapshot()
+    const menu = !kinds || kinds.includes(file.kind) ? nativeMenus : undefined
+    // DSH binds the row gesture to the primary button and the root gesture to the path label.
+    // The native binding captures the file host, which is not present on the row's DOM.
+    const trigger = file.anchor.matches(rootSelector) ? file.anchor : file.primary
+    if (menu && trigger && dispatchContextMenu(trigger, point)) {
+      closeFallback()
+      return
+    }
     const target = sidebarRight.focusedTarget(file.anchor)
     if (!target) return
     const value = file.kind === 'directory'
       ? { sessionId: target.sessionId, path: file.path }
       : { sessionId: target.sessionId, paneId: target.paneId, path: file.path }
     const menuTarget: MenuTarget = { kind: file.kind, value }
-    const kinds = nativeMenus?.registeredKinds?.getSnapshot()
-    if (nativeMenus && (!kinds || kinds.includes(file.kind))) {
+    if (menu) {
       closeFallback()
-      nativeMenus.open(menuTarget, point)
+      menu.open(menuTarget, point)
     } else showFallback(menuTarget, file.anchor, file.primary, point)
   }
 
@@ -233,10 +248,7 @@ export function createFileMenus(sidebarRight: SidebarRight, inserted: Inserted) 
     if (!visible(row) || !isBetterRow(row)) return
     stopBetterMenu?.()
     const previous = new Set(document.querySelectorAll<HTMLElement>(betterPopup))
-    const handled = !row.dispatchEvent(new MouseEvent('contextmenu', {
-      bubbles: true, cancelable: true, composed: true, button: 2,
-      clientX: point.x, clientY: point.y,
-    }))
+    const handled = dispatchContextMenu(row, point)
     const scope = row.closest<HTMLElement>(betterFiles)
     if (handled && scope) stopBetterMenu = trackBetterPopup(scope, control, previous)
   }

@@ -94,7 +94,10 @@ try {
   const folder = better ? explorer.filter({ hasText: 'folder' })
     : page.locator('[data-files-entry="directory"]:visible').filter({ hasText: 'folder' })
   const menu = page.getByRole('menu')
-  const menuLabels = () => menu.getByRole('menuitem').allTextContents()
+  // Finder resolves the default application's name asynchronously after opening.
+  const defaultApp = /^(?:使用默认应用打开|用 .+ 打开|Open with .+)$/i
+  const menuLabels = async () => (await menu.getByRole('menuitem').allTextContents())
+    .map(label => label.trim().replace(defaultApp, 'open-in-default-app'))
   const dismiss = async () => { await page.keyboard.press('Escape'); await menu.waitFor({ state: 'hidden' }) }
   const toolbar = page.locator('[data-dockkit-strip]:visible')
   assert.equal(await toolbar.locator('[data-dsh-mobile-enhancements]').count(), 0, 'Keep the original toolbar')
@@ -108,8 +111,7 @@ try {
     if (button) button.style.removeProperty('display')
     return { before, original }
   }, actionSelector)
-  const matchDesktopMenu = async (entry, expected) => {
-    const primary = better ? entry.locator('span').first() : entry.getByRole('button').first()
+  const matchDesktopMenu = async (entry, expected, primary = better ? entry.locator('span').first() : entry.getByRole('button').first()) => {
     await primary.click({ button: 'right' })
     await menu.getByRole('menuitem', { name: expected, exact: true }).waitFor()
     const desktop = await menuLabels()
@@ -117,6 +119,10 @@ try {
     const action = entry.locator(actionSelector)
     const { before, original } = await rowHeights(entry)
     assert.equal(before, original, 'The row height stays unchanged')
+    if (!better) await primary.evaluate(node => {
+      window.fileMenuGesture = null
+      node.addEventListener('contextmenu', event => { window.fileMenuGesture = event }, { once: true })
+    })
     await action.tap()
     const actionItem = menu.getByRole('menuitem', { name: expected, exact: true })
     await actionItem.waitFor()
@@ -134,6 +140,8 @@ try {
       })
     }, expected, { timeout: 4000 })
     assert.deepEqual(await menuLabels(), desktop, 'Tap opens the same menu as right click')
+    if (!better) assert.equal(await page.evaluate(() => window.fileMenuGesture?.defaultPrevented), true,
+      'The original DSH trigger handled the tap')
   }
   const folderMenuText = chinese ? '新建文件夹' : 'New folder'
   const betterDownload = chinese ? '下载' : 'Download'
@@ -188,6 +196,9 @@ try {
     await folder.locator('span').first().tap()
     await explorer.filter({ hasText: 'child.txt' }).waitFor()
   } else {
+    const root = page.locator('[data-files-page] [data-files-path][title]:not([data-files-entry]):visible')
+    await matchDesktopMenu(root.locator('..'), chinese ? '复制文件夹路径' : 'Copy folder path', root)
+    await dismiss()
     const foldButton = folder.getByRole('button').first()
     const wasExpanded = await foldButton.getAttribute('aria-expanded')
     await foldButton.tap()

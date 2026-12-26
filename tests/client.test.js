@@ -231,6 +231,39 @@ test('a single press on each row menu opens the correct native target without op
   assert.equal(h.document.querySelector('[data-dockkit-strip] ' + marker), null)
 })
 
+test('touch menus reuse native file, directory and root targets including the host', (t) => {
+  const h = mount(t)
+  const root = h.surface('header [data-files-path]')
+  const captured = []
+  for (const [anchor, kind, hostId] of [
+    [h.surface('[data-files-entry="file"]'), 'file', 'worker-one'],
+    [h.surface('[data-files-entry="directory"]'), 'directory', 'worker-two'],
+    [root, 'directory', 'worker-three'],
+  ]) {
+    const trigger = anchor === root ? root : anchor.querySelector('button')
+    const control = anchor === root ? root.nextElementSibling : anchor.querySelector(marker)
+    if (kind === 'directory' && anchor !== root) trigger.setAttribute('aria-expanded', 'false')
+    control.getBoundingClientRect = () => ({ left: 73, bottom: 130 })
+    let opens = 0
+    trigger.addEventListener('click', () => opens++)
+    trigger.addEventListener('contextmenu', event => {
+      event.preventDefault()
+      const entry = event.target.closest('[data-files-path]')
+      captured.push([hostId, kind, entry.getAttribute('data-files-path') || entry.title,
+        event.button, event.clientX, event.clientY])
+    })
+    control.click()
+    assert.equal(opens, 0)
+    if (kind === 'directory' && anchor !== root) assert.equal(trigger.getAttribute('aria-expanded'), 'false')
+  }
+  assert.deepEqual(captured, [
+    ['worker-one', 'file', '/repo/example.txt', 2, 73, 130],
+    ['worker-two', 'directory', '/repo/src', 2, 73, 130],
+    ['worker-three', 'directory', '/repo', 2, 73, 130],
+  ])
+  assert.deepEqual(h.history, [], 'no replacement path-only target is opened')
+})
+
 test('terminal uses the native model, preserves IME and locks input when read-only or hidden', (t) => {
   const h = mount(t)
   const f = h.form()
